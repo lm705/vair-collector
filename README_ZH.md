@@ -137,7 +137,7 @@ Vair Collector 是一款用于**收集、测试和发布**网络协议配置的�
 
 ## 仓库统计
 
-![](https://komarev.com/ghpvc/?username=lm705&label=Visitors&color=0e75b6&style=flat)
+[![Visitors](https://hits.sh/github.com/lm705/vair-collector.svg?label=Visitors&color=e8c547&labelColor=555&style=for-the-badge)](https://hits.sh/github.com/lm705/vair-collector/)
 <a href="https://www.star-history.com/?repos=lm705%2Fvair-collector&type=date&legend=top-left">
  <picture>
    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=lm705/vair-collector&type=date&theme=dark&legend=top-left" />
