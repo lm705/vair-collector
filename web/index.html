@@ -1,0 +1,3184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vair Collector</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap');
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#0a0a0a;--bg2:#111;--bg3:#161616;--bg4:#1c1c1c;
+  --border:#1e1e1e;--border2:#252525;
+  --text:#c8c8c8;--dim:#444;--dim2:#222;
+  --accent:#e8c547;--green:#4ade80;--red:#f87171;
+  --blue:#60a5fa;--orange:#fb923c;--purple:#c084fc;--teal:#2dd4bf;--cyan:#22d3ee;
+  --font:'JetBrains Mono',Consolas,'Courier New',monospace;
+}
+/* ── Light theme ───────────────────────────────────────────────────────────
+   Applied via <body class="theme-light">. Only overrides the palette tokens;
+   every component reads them through var(), so the whole UI re-tints. Values
+   mirror the Vair client's light palette (dark text on near-white). */
+body.theme-light{
+  --bg:#f4f4f5;--bg2:#ffffff;--bg3:#ececef;--bg4:#e2e2e6;
+  --border:#d4d4d8;--border2:#c4c4c8;
+  --text:#1d1d20;--dim:#8a8a90;--dim2:#c8c8cc;
+  --accent:#b8860b;--green:#15803d;--red:#dc2626;
+  --blue:#2563eb;--orange:#ea580c;--purple:#9333ea;--teal:#0d9488;--cyan:#0891b2;
+}
+html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--font);font-size:12px;line-height:1.4}
+body{display:flex;flex-direction:column;height:100vh;overflow:hidden}
+a{color:inherit;text-decoration:none}
+
+/* ── header ── */
+#hdr{
+  flex-shrink:0;background:var(--bg2);border-bottom:1px solid var(--border);
+  padding:7px 14px;display:flex;align-items:center;gap:10px;flex-wrap:nowrap;
+}
+.logo{color:var(--accent);font-weight:700;font-size:13px;letter-spacing:.08em;white-space:nowrap;flex-shrink:0}
+.logo .v{color:var(--dim);font-weight:400}
+
+/* stat chips */
+.chips{display:flex;gap:5px;flex-wrap:wrap;align-items:center;flex:1;min-width:0}
+.chip{display:flex;flex-direction:column;align-items:center;
+  background:var(--bg3);border:1px solid var(--border2);border-radius:3px;padding:3px 8px;white-space:nowrap;flex-shrink:0}
+.chip .cv{font-size:13px;font-weight:700;line-height:1.15}
+.chip .cl{font-size:8px;text-transform:uppercase;letter-spacing:.1em;color:var(--dim);margin-top:1px}
+.chip .cv.g{color:var(--green)}.chip .cv.r{color:var(--red)}.chip .cv.a{color:var(--accent)}
+.chip .cv.t{color:var(--teal)}.chip .cv.b{color:var(--blue)}.chip .cv.d{color:var(--dim)}
+.chip .cv.sp{color:#f0abfc}
+
+.sinfo{font-size:9px;color:var(--dim);background:var(--bg3);border:1px solid var(--border2);
+  border-radius:2px;padding:2px 7px;white-space:nowrap;flex-shrink:0}
+.sinfo span{color:var(--text)}
+.spacer{flex:1}
+.hbtns{display:flex;gap:4px;align-items:center;flex-shrink:0}
+
+/* ── tab bar ── */
+#tab-bar{
+  flex-shrink:0;background:var(--bg2);border-bottom:1px solid var(--border);
+  display:flex;align-items:stretch;padding:0 14px;gap:2px;
+}
+.tab-btn{
+  all:unset;cursor:pointer;font-family:var(--font);font-size:10px;font-weight:700;
+  padding:6px 14px;letter-spacing:.06em;text-transform:uppercase;
+  color:var(--dim);border-bottom:2px solid transparent;
+  transition:color .12s,border-color .12s;white-space:nowrap;
+  display:flex;align-items:center;gap:6px;
+}
+.tab-btn:hover{color:var(--text)}
+.tab-btn.active{color:var(--accent);border-bottom-color:var(--accent)}
+.tab-cnt{
+  font-size:9px;background:var(--bg4);border:1px solid var(--border2);
+  border-radius:99px;padding:0 5px;min-width:18px;text-align:center;
+}
+.tab-btn.active .tab-cnt{background:rgba(232,197,71,.12);border-color:rgba(232,197,71,.3);color:var(--accent)}
+
+/* ── tab content panels ── */
+.tab-panel{flex:1;display:none;flex-direction:column;overflow:hidden;min-height:0}
+.tab-panel.active{display:flex}
+
+/* ── buttons ── */
+.btn{
+  all:unset;cursor:pointer;font-family:var(--font);font-size:10px;font-weight:700;
+  padding:4px 10px;border-radius:2px;letter-spacing:.06em;text-transform:uppercase;
+  border:1px solid transparent;display:inline-flex;align-items:center;gap:4px;
+  transition:opacity .12s;white-space:nowrap;
+}
+.btn:hover{opacity:.75}.btn:active{opacity:.5}.btn:disabled{opacity:.2;pointer-events:none}
+.btn.green{background:rgba(74,222,128,.1);color:var(--green);border-color:rgba(74,222,128,.3)}
+.btn.amber{background:rgba(232,197,71,.1);color:var(--accent);border-color:rgba(232,197,71,.35)}
+.btn.teal {background:rgba(45,212,191,.08);color:var(--teal);border-color:rgba(45,212,191,.25)}
+.btn.ghost{background:transparent;color:var(--dim);border-color:var(--border2)}
+.btn.ghost:hover{color:var(--text);border-color:var(--dim)}
+.btn.red  {background:rgba(248,113,113,.1);color:var(--red);border-color:rgba(248,113,113,.3)}
+.btn.blue {background:rgba(96,165,250,.1);color:var(--blue);border-color:rgba(96,165,250,.3)}
+.btn.purple{background:rgba(192,132,252,.1);color:var(--purple);border-color:rgba(192,132,252,.3)}
+
+/* ── progress bar ── */
+.prog{height:2px;background:var(--dim2);flex-shrink:0;position:relative;overflow:hidden}
+.prog-fill{height:100%;width:0;transition:width .15s ease;background:var(--accent);position:absolute;inset:0}
+.prog-fill.green{background:var(--green)}
+.prog-fill.teal{background:var(--teal)}
+.prog-fill.indeterminate{width:30%!important;animation:indeterminate 1.2s ease-in-out infinite}
+@keyframes indeterminate{0%{left:-30%}100%{left:100%}}
+
+/* ── sources panel ── */
+#src-wrap{flex-shrink:0;border-bottom:1px solid var(--border);background:var(--bg2)}
+#src-hdr{padding:5px 14px;display:flex;align-items:center;gap:10px;cursor:pointer;user-select:none}
+.src-title{font-size:9px;text-transform:uppercase;letter-spacing:.12em;color:var(--dim);font-weight:700}
+.src-counters{display:flex;gap:8px;font-size:9px}
+.sc-ok{color:var(--green)}.sc-empty{color:var(--dim)}.sc-fail{color:var(--red)}.sc-pending{color:var(--orange)}
+.src-arrow{margin-left:auto;color:var(--dim);font-size:10px;transition:transform .2s}
+.src-arrow.open{transform:rotate(180deg)}
+#src-body{max-height:200px;overflow-y:auto;display:none}
+#src-body.open{display:block}
+#src-tbl{width:100%;border-collapse:collapse;table-layout:fixed}
+#src-tbl th{position:sticky;top:0;background:var(--bg2);
+  padding:4px 8px;text-align:left;font-size:8px;text-transform:uppercase;
+  letter-spacing:.1em;color:var(--dim);border-bottom:1px solid var(--border);white-space:nowrap}
+#src-tbl td{padding:3px 8px;vertical-align:middle;font-size:11px;border-bottom:1px solid var(--border)}
+#src-tbl tr{transition:background .08s;cursor:pointer}
+#src-tbl tr:hover{background:var(--bg3)}
+#src-tbl tr.active-filter{background:rgba(232,197,71,.06)!important;box-shadow:inset 3px 0 0 var(--accent)}
+.sc-idx{width:28px;color:var(--dim);text-align:right;padding-right:10px!important}
+.sc-st{width:22px;text-align:center}
+.sc-repo{min-width:160px;max-width:220px}.sc-file{width:120px}.sc-grp{width:70px}
+.sc-b64{width:28px;text-align:center}.sc-fetched{width:60px;text-align:right}
+.sc-alive{width:55px;text-align:right}.sc-dead{width:55px;text-align:right}
+.sc-rate{width:50px;text-align:right}.sc-avg{width:55px;text-align:right}.sc-min{width:50px;text-align:right}
+.repo-name{color:var(--text);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file-name{color:var(--dim);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.src-err{color:var(--red);font-size:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gbadge{font-size:8px;font-weight:700;padding:1px 5px;border-radius:2px;text-transform:uppercase;letter-spacing:.08em;white-space:nowrap;color:var(--dim);background:var(--bg4);border:1px solid var(--border2)}
+.src-gtab{all:unset;cursor:pointer;font-family:var(--font);font-size:9px;font-weight:700;padding:3px 9px;border-radius:3px;border:1px solid var(--border2);color:var(--dim);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}
+.src-row{cursor:pointer;user-select:none}
+.src-row:hover{background:var(--bg3)}
+.src-row.selected{background:rgba(232,197,71,.08);box-shadow:inset 3px 0 0 var(--accent)}
+.src-row.drag-over{box-shadow:inset 0 2px 0 var(--accent)}
+/* Context menu — same look as Vair's row menu */
+.ctx-menu{
+  position:fixed;z-index:9999;background:var(--bg3);border:1px solid var(--border2);
+  border-radius:5px;padding:4px 0;min-width:180px;box-shadow:0 6px 20px rgba(0,0,0,.5);
+  font-family:var(--font);font-size:11px;
+}
+.ctx-menu-item{
+  padding:6px 14px;color:var(--text);cursor:pointer;transition:background .08s;
+  display:flex;align-items:center;gap:8px;
+}
+.ctx-menu-item:hover{background:var(--bg4)}
+.ctx-menu-item.danger{color:var(--red)}
+.ctx-menu-item.danger:hover{background:rgba(248,113,113,.1)}
+.ctx-sep{height:1px;background:var(--border2);margin:3px 0}
+.src-gtab:hover{color:var(--text)}
+.src-gtab.on{color:var(--accent);border-color:rgba(232,197,71,.4);background:rgba(232,197,71,.08)}
+.gbadge.russia    {color:#f87171;background:rgba(248,113,113,.1);border:1px solid rgba(248,113,113,.25)}
+.gbadge.aggregator{color:#60a5fa;background:rgba(96,165,250,.1); border:1px solid rgba(96,165,250,.2)}
+.gbadge.telegram  {color:#22d3ee;background:rgba(34,211,238,.08);border:1px solid rgba(34,211,238,.2)}
+.gbadge.iran      {color:#c084fc;background:rgba(192,132,252,.1);border:1px solid rgba(192,132,252,.2)}
+.gbadge.intl      {color:#4ade80;background:rgba(74,222,128,.08);border:1px solid rgba(74,222,128,.2)}
+.gbadge.mixed     {color:#fb923c;background:rgba(251,146,60,.08);border:1px solid rgba(251,146,60,.2)}
+.gbadge.by-country{color:#e8c547;background:rgba(232,197,71,.08);border:1px solid rgba(232,197,71,.2)}
+.b64-badge{font-size:8px;font-weight:700;color:var(--orange);background:rgba(251,146,60,.1);
+  border:1px solid rgba(251,146,60,.25);border-radius:2px;padding:0 3px}
+
+/* ── toolbar ── */
+.toolbar{flex-shrink:0;background:var(--bg2);border-bottom:1px solid var(--border);
+  padding:5px 14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.finput{background:var(--bg3);border:1px solid var(--border2);border-radius:2px;
+  color:var(--text);font-family:var(--font);font-size:11px;padding:3px 8px;width:170px;outline:none}
+.finput:focus{border-color:var(--accent)}
+.sort-grp{display:flex;gap:3px}
+.sbtn{all:unset;cursor:pointer;font-family:var(--font);font-size:9px;
+  padding:2px 7px;border-radius:2px;color:var(--dim);border:1px solid var(--border2);
+  text-transform:uppercase;letter-spacing:.06em;transition:all .12s}
+.sbtn:hover{color:var(--text);border-color:var(--dim)}
+.sbtn.on{color:var(--accent);border-color:rgba(232,197,71,.4);background:rgba(232,197,71,.06)}
+#filter-badge,#sp-filter-badge{
+  font-size:9px;background:rgba(232,197,71,.1);color:var(--accent);
+  border:1px solid rgba(232,197,71,.3);border-radius:2px;padding:1px 6px;
+  cursor:pointer;display:none;white-space:nowrap}
+.tl-sep{width:1px;height:16px;background:var(--border2);flex-shrink:0}
+.prog-txt{font-size:9px;color:var(--dim);white-space:nowrap}
+
+/* ── config tables (shared) ── */
+.tw{flex:1;overflow-y:auto;overflow-x:hidden;min-height:0}
+table.ctbl{width:100%;border-collapse:collapse;table-layout:fixed}
+table.ctbl thead{position:sticky;top:0;z-index:10;background:var(--bg2)}
+table.ctbl thead th{padding:5px 8px;text-align:left;font-size:8px;text-transform:uppercase;
+  letter-spacing:.1em;color:var(--dim);border-bottom:1px solid var(--border);white-space:nowrap}
+/* .cc = centered column: align the header with its centered cells */
+table.ctbl thead th.cc{text-align:center}
+table.ctbl tbody tr{border-bottom:1px solid var(--border);transition:background .06s}
+table.ctbl tbody tr:hover{background:var(--bg3)}
+table.ctbl td{padding:4px 8px;vertical-align:middle}
+
+/* Tab 1 columns */
+.ci{width:34px;color:var(--dim);font-size:10px}
+.cping{width:88px;text-align:center}
+.cname{overflow:hidden}
+.chost{width:150px}
+.cnet{width:80px;text-align:center}
+.csec{width:72px;text-align:center}
+.cproto{width:70px;text-align:center}
+.csrc{width:110px}
+.cact1{width:76px;text-align:right}
+
+/* Protocol badge (config type) + type-filter chips */
+.pb{display:inline-block;font-size:8px;font-weight:700;padding:1px 5px;border-radius:3px;text-transform:uppercase;letter-spacing:.03em;border:1px solid var(--border2);color:var(--dim)}
+.pb-vless{color:#e8c547;border-color:rgba(232,197,71,.4);background:rgba(232,197,71,.08)}
+.pb-vmess{color:#4ade80;border-color:rgba(74,222,128,.4);background:rgba(74,222,128,.08)}
+.pb-trojan{color:#f87171;border-color:rgba(248,113,113,.4);background:rgba(248,113,113,.08)}
+.pb-ss{color:#60a5fa;border-color:rgba(96,165,250,.4);background:rgba(96,165,250,.08)}
+.pb-hysteria2{color:#c084fc;border-color:rgba(192,132,252,.4);background:rgba(192,132,252,.08)}
+.pb-tuic{color:#22d3ee;border-color:rgba(34,211,238,.4);background:rgba(34,211,238,.08)}
+.tfbar{display:flex;gap:4px;flex-wrap:wrap;align-items:center}
+.tfchip{all:unset;cursor:pointer;font-family:var(--font);font-size:8px;font-weight:700;padding:2px 7px;border-radius:3px;border:1px solid var(--border2);color:var(--dim);text-transform:uppercase;letter-spacing:.03em;white-space:nowrap}
+.tfchip:hover{color:var(--text)}
+.tfchip.on{color:var(--accent);border-color:rgba(232,197,71,.45);background:rgba(232,197,71,.10)}
+
+/* Tab 2 columns */
+.csp-ping1{width:76px;text-align:center}
+.csp-ping2{width:76px;text-align:center}
+.csp-speed{width:130px;text-align:center}
+.csp-status{width:100px;text-align:center}
+.csp-act{width:96px;text-align:right}
+
+.nm{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text)}
+.nh{font-size:9px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* ping pills */
+.pill{font-size:10px;font-weight:700;padding:2px 7px;border-radius:99px;
+  min-width:64px;max-width:82px;text-align:center;letter-spacing:.02em;border:1px solid;display:inline-block;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}
+.pill.pend  {color:var(--dim);border-color:var(--dim2)}
+.pill.test  {color:var(--orange);border-color:rgba(251,146,60,.4);background:rgba(251,146,60,.07);animation:blink .9s infinite}
+.pill.ok-f  {color:var(--green);border-color:rgba(74,222,128,.4);background:rgba(74,222,128,.07)}
+.pill.ok-s  {color:var(--accent);border-color:rgba(232,197,71,.4);background:rgba(232,197,71,.06)}
+.pill.ok-sl {color:#fb923c;border-color:rgba(251,146,60,.4);background:rgba(251,146,60,.06)}
+.pill.fail  {color:var(--red);border-color:rgba(248,113,113,.3);background:rgba(248,113,113,.06)}
+
+/* speed pills */
+.spill{font-size:10px;font-weight:700;padding:2px 8px;border-radius:99px;
+  text-align:center;letter-spacing:.02em;border:1px solid;display:inline-block;white-space:nowrap;min-width:80px;
+  max-width:112px;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
+.spill.sp-none   {color:var(--dim);border-color:var(--dim2)}
+.spill.sp-pend   {color:var(--dim);border-color:var(--dim2)}
+.spill.sp-reping {color:var(--orange);border-color:rgba(251,146,60,.4);background:rgba(251,146,60,.07);animation:blink .9s infinite}
+.spill.sp-test   {color:var(--teal);border-color:rgba(45,212,191,.4);background:rgba(45,212,191,.07);animation:blink .7s infinite}
+.spill.sp-ok     {color:var(--green);border-color:rgba(74,222,128,.4);background:rgba(74,222,128,.07)}
+.spill.sp-ok-fast{color:#f0abfc;border-color:rgba(240,171,252,.4);background:rgba(240,171,252,.07)}
+.spill.sp-fail   {color:var(--red);border-color:rgba(248,113,113,.3);background:rgba(248,113,113,.06)}
+.spill.sp-skip   {color:var(--dim);border-color:var(--dim2);font-style:italic}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.3}}
+
+/* network / security badges */
+.nb{font-size:9px;padding:1px 5px;border-radius:2px;border:1px solid var(--border);color:var(--dim);white-space:nowrap}
+.nb.ws{color:#818cf8;border-color:rgba(129,140,248,.35)}
+.nb.grpc{color:var(--orange);border-color:rgba(251,146,60,.35)}
+.nb.h2,.nb.http{color:var(--blue);border-color:rgba(96,165,250,.35)}
+.nb.tcp{color:var(--green);border-color:rgba(74,222,128,.35)}
+.nb.httpupgrade,.nb.splithttp,.nb.xhttp{color:var(--purple);border-color:rgba(192,132,252,.35)}
+.sb{font-size:9px;padding:1px 5px;border-radius:2px;color:var(--dim);white-space:nowrap;
+  display:inline-block;max-width:60px;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
+.sb.tls{color:var(--blue)}.sb.reality{color:var(--purple);font-weight:700}
+/* A panel kept on screen but inactive (e.g. GitHub Publish while publishing is off) */
+.panel-disabled{opacity:.45;pointer-events:none;filter:grayscale(.4)}
+
+.src-badge{font-size:9px;padding:1px 5px;border-radius:2px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;max-width:100%;display:inline-block;border:1px solid;cursor:pointer}
+.src-badge:hover{opacity:.7}
+.act-cell{display:flex;gap:2px;justify-content:flex-end;align-items:center}
+.rb{all:unset;cursor:pointer;font-family:var(--font);font-size:9px;font-weight:700;
+    padding:2px 6px;border-radius:2px;border:1px solid var(--border2);color:var(--dim);
+    transition:all .1s;white-space:nowrap}
+.rb:hover{color:var(--text);border-color:var(--dim)}
+.rb.amber:hover{color:var(--accent);border-color:rgba(232,197,71,.4)}
+.rb.teal:hover{color:var(--teal);border-color:rgba(45,212,191,.4)}
+.cpb{all:unset;cursor:pointer;color:var(--dim);font-size:11px;padding:2px 4px;
+     border-radius:2px;transition:color .1s;display:inline-flex}
+.cpb:hover{color:var(--accent)}.cpb.done{color:var(--green)}
+
+/* status / message areas */
+.msg{display:flex;flex-direction:column;align-items:center;justify-content:center;
+     gap:12px;height:100%;color:var(--dim);font-size:12px}
+.spinner{width:16px;height:16px;border:2px solid var(--dim2);border-top-color:var(--accent);
+         border-radius:50%;animation:spin .7s linear infinite;display:inline-block}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* stat bar at bottom of table */
+.stat-row{flex-shrink:0;background:var(--bg2);border-top:1px solid var(--border);
+  padding:4px 14px;display:none;align-items:center;gap:12px;font-size:9px;color:var(--dim)}
+.stat-row.vis{display:flex}
+.stat-row .pv{color:var(--text);font-weight:700}
+.stat-row .pv.g{color:var(--green)}.stat-row .pv.t{color:var(--teal)}.stat-row .pv.r{color:var(--red)}
+
+/* stage 2 empty hint */
+.sp-hint{
+  flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:16px;color:var(--dim);font-size:12px;padding:20px;text-align:center;
+}
+.sp-hint .big{font-size:32px;line-height:1}
+.sp-hint p{max-width:360px;line-height:1.6}
+.sp-hint strong{color:var(--text)}
+
+::-webkit-scrollbar{width:4px;height:4px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--dim2);border-radius:3px}
+::-webkit-scrollbar-thumb:hover{background:var(--dim)}
+
+/* ── Stage 2 sources panel (same style as Stage 1) ─────────────────────── */
+#sp2-src-wrap{flex-shrink:0;border-bottom:1px solid var(--border);background:var(--bg2)}
+#sp2-src-hdr{padding:5px 14px;display:flex;align-items:center;gap:10px;cursor:pointer;user-select:none;border-bottom:1px solid transparent;transition:border-color .15s}
+#sp2-src-hdr:hover{border-bottom-color:var(--border)}
+#sp2-src-body{max-height:200px;overflow-y:auto;display:none}
+#sp2-src-body.open{display:block}
+#sp2-src-tbl{width:100%;border-collapse:collapse;table-layout:fixed}
+#sp2-src-tbl th{position:sticky;top:0;background:var(--bg2);
+  padding:4px 8px;text-align:left;font-size:8px;text-transform:uppercase;
+  letter-spacing:.1em;color:var(--dim);border-bottom:1px solid var(--border);white-space:nowrap}
+#sp2-src-tbl td{padding:3px 8px;vertical-align:middle;font-size:11px;border-bottom:1px solid var(--border)}
+#sp2-src-tbl tr{transition:background .08s;cursor:pointer}
+#sp2-src-tbl tr:hover{background:var(--bg3)}
+#sp2-src-tbl tr.active-filter{background:rgba(232,197,71,.06)!important;box-shadow:inset 3px 0 0 var(--accent)}
+
+/* ── Schedule tab ─────────────────────────────────────────────────────────── */
+.sched-card{background:var(--bg2);border:1px solid var(--border2);border-radius:4px;overflow:hidden;flex-shrink:0}
+.scard-hdr{padding:7px 14px;font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.1em;color:var(--dim);border-bottom:1px solid var(--border)}
+.scard-body{padding:12px 14px}
+.sched-lbl{font-size:9px;text-transform:uppercase;letter-spacing:.1em;color:var(--dim)}
+.sched-in{
+  background:var(--bg3);border:1px solid var(--border2);border-radius:3px;
+  color:var(--text);font-family:var(--font);font-size:12px;padding:4px 8px;
+  width:80px;outline:none;text-align:right;
+}
+.sched-in:focus{border-color:var(--accent)}
+/* Hide the browser's default (white) number spinners — replaced by themed steppers */
+input[type=number]::-webkit-inner-spin-button,
+input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+input[type=number]{-moz-appearance:textfield}
+/* Themed number stepper (▲/▼) appended to each number input */
+.numfield{display:inline-flex;align-items:stretch;vertical-align:middle}
+.numfield .sched-in{border-top-right-radius:0;border-bottom-right-radius:0;border-right:none}
+.numbtns{display:flex;flex-direction:column;width:16px;flex-shrink:0}
+.numbtn{
+  all:unset;cursor:pointer;flex:1;display:flex;align-items:center;justify-content:center;
+  background:var(--bg4);border:1px solid var(--border2);color:var(--dim);
+  font-size:7px;line-height:1;user-select:none;
+}
+.numbtn:hover{color:var(--text);background:var(--bg3)}
+.numbtn:active{color:var(--accent)}
+.numbtn:first-child{border-top-right-radius:3px;border-bottom:none}
+.numbtn:last-child{border-bottom-right-radius:3px}
+.sched-dot{width:10px;height:10px;border-radius:50%;background:var(--dim2);flex-shrink:0;transition:background .3s}
+.sched-dot.running{background:var(--teal);animation:pulse 2s infinite}
+.sched-dot.idle{background:var(--dim2)}
+.sched-dot.done{background:var(--green)}
+.sched-mode-btn{
+  all:unset;cursor:pointer;font-family:var(--font);font-size:9px;font-weight:700;
+  padding:3px 12px;border-radius:3px;border:1px solid var(--border2);color:var(--dim);
+  text-transform:uppercase;letter-spacing:.06em;transition:all .12s;white-space:nowrap;
+}
+.sched-mode-btn:hover{color:var(--text);border-color:var(--dim)}
+.sched-mode-btn.on{color:var(--accent);border-color:rgba(232,197,71,.4);background:rgba(232,197,71,.06)}
+.sched-mode-btn.on-green{color:var(--green);border-color:rgba(74,222,128,.4);background:rgba(74,222,128,.07)}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+.slog-card{
+  background:var(--bg3);border:1px solid var(--border2);border-radius:3px;
+  padding:10px 14px;display:flex;flex-direction:column;gap:8px;
+}
+.slog-hdr{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.slog-run{font-size:11px;font-weight:700;color:var(--accent)}
+.slog-time{font-size:10px;color:var(--dim)}
+.slog-elapsed{font-size:10px;color:var(--dim)}
+.slog-grid{display:flex;gap:20px;flex-wrap:wrap}
+.slog-section{display:flex;flex-direction:column;gap:4px}
+.slog-section-title{font-size:8px;text-transform:uppercase;letter-spacing:.12em;color:var(--dim);margin-bottom:2px}
+.slog-stat{display:flex;gap:8px;font-size:10px}
+.slog-k{color:var(--dim)}
+.slog-v{color:var(--text);font-weight:700}
+.slog-v.g{color:var(--green)}.slog-v.r{color:var(--red)}.slog-v.a{color:var(--accent)}.slog-v.t{color:var(--teal)}
+</style>
+</head>
+<body>
+<script>try{if((localStorage.getItem('vc-theme')||'dark')==='light')document.body.classList.add('theme-light');}catch(e){}</script>
+
+<!-- HEADER -->
+<div id="hdr">
+  <div class="logo">VAIR<span class="v">/</span>COLLECTOR</div>
+  <div class="chips" id="hdr-chips-p1">
+    <div class="chip" title="Sources ok / total"><div class="cv b" id="st-src">—</div><div class="cl">sources</div></div>
+    <div class="chip" title="Total unique configs"><div class="cv a" id="st-tot">—</div><div class="cl">configs</div></div>
+    <div class="chip" title="Ping OK"><div class="cv g" id="st-alive">—</div><div class="cl">alive</div></div>
+    <div class="chip" title="Ping failed"><div class="cv r" id="st-dead">—</div><div class="cl">dead</div></div>
+    <div class="chip" title="Pass rate"><div class="cv a" id="st-rate">—</div><div class="cl">rate</div></div>
+    <div class="chip" title="Average ping"><div class="cv t" id="st-avg">—</div><div class="cl">avg ms</div></div>
+    <div class="chip" title="Median ping"><div class="cv a" id="st-p50">—</div><div class="cl">p50 ms</div></div>
+  </div>
+  <div class="chips" id="hdr-chips-p2" style="display:none">
+    <div class="chip" title="Candidates (Ping OK)"><div class="cv b" id="sp-cand">—</div><div class="cl">candidates</div></div>
+    <div class="chip" title="Speed tested"><div class="cv a" id="sp-tested">—</div><div class="cl">tested</div></div>
+    <div class="chip" title="Speed OK"><div class="cv g" id="sp-ok">—</div><div class="cl">ok</div></div>
+    <div class="chip" title="Speed failed/skipped"><div class="cv r" id="sp-fail">—</div><div class="cl">fail</div></div>
+    <div class="chip" title="Average speed"><div class="cv t" id="sp-avg">—</div><div class="cl">avg MB/s</div></div>
+    <div class="chip" title="Median speed (p50)"><div class="cv a" id="sp-p50">—</div><div class="cl">p50 MB/s</div></div>
+  </div>
+  <div class="sinfo" id="sinfo">xray: <span id="si-xray">—</span></div>
+  <div class="spacer"></div>
+  <!-- Tab 1 buttons -->
+  <div class="hbtns" id="btns-p1">
+    <button class="btn amber" id="btn-ping"      onclick="doPingAll()" disabled>⚡ Ping All</button>
+    <button class="btn red"   id="btn-ping-stop" onclick="doPingStop()" disabled>⏹ Stop</button>
+    <button class="btn teal"  id="btn-export"    onclick="doExportPing()" disabled title="Export ping-ok configs">⬇ Export</button>
+    <button class="btn ghost" id="btn-reload"    onclick="doReload()" title="Re-fetch all sources">↺ Reload</button>
+  </div>
+  <!-- Tab 2 buttons -->
+  <div class="hbtns" id="btns-p2" style="display:none">
+    <button class="btn purple" id="btn-speed"      onclick="doSpeedAll()" disabled>▶ Run Speed Test</button>
+    <button class="btn red"    id="btn-speed-stop" onclick="doSpeedStop()" disabled>⏹ Stop</button>
+    <button class="btn teal"   id="btn-speed-exp"  onclick="doExportSpeed()" disabled title="Export speed-ok configs sorted by MB/s">⬇ Export</button>
+  </div>
+  <!-- Theme switcher (always top-right, independent of the active tab) -->
+  <button class="btn ghost" id="btn-theme" onclick="toggleTheme()" title="Switch to light theme" style="flex-shrink:0;margin-left:6px;font-size:13px;line-height:1">🌙</button>
+</div>
+
+<!-- TAB BAR -->
+<div id="tab-bar">
+  <button class="tab-btn active" id="tab-btn-3" onclick="switchTab(3)">
+    ⏱ Auto Run <span class="tab-cnt" id="tab3-cnt" style="display:none">0</span>
+  </button>
+  <button class="tab-btn" id="tab-btn-1" onclick="switchTab(1)">
+    Stage 1 · Ping <span class="tab-cnt" id="tab1-cnt">0</span>
+  </button>
+  <button class="tab-btn" id="tab-btn-2" onclick="switchTab(2)">
+    Stage 2 · Speed <span class="tab-cnt" id="tab2-cnt">0</span>
+  </button>
+  <button class="tab-btn" id="tab-btn-4" onclick="switchTab(4)">
+    🏷 Rename <span class="tab-cnt" id="tab4-cnt">0</span>
+  </button>
+</div>
+
+<!-- ═══════════════ TAB 1: PING ═══════════════ -->
+<div class="tab-panel" id="tab-1">
+  <div class="prog"><div class="prog-fill" id="prog-fill"></div></div>
+
+  <!-- Sources panel -->
+  <div id="src-wrap">
+    <div id="src-hdr" onclick="toggleSrc()">
+      <span class="src-title">Sources</span>
+      <div class="src-counters">
+        <span class="sc-ok"  id="sct-ok">0 ok</span>
+        <span class="sc-empty" id="sct-empty">0 empty</span>
+        <span class="sc-fail" id="sct-fail">0 failed</span>
+        <span class="sc-pending" id="sct-pend">0 pending</span>
+      </div>
+      <span class="src-arrow" id="src-arrow">▼</span>
+    </div>
+    <div id="src-body">
+      <table id="src-tbl">
+        <thead><tr>
+          <th class="sc-idx">#</th><th class="sc-st"></th>
+          <th class="sc-repo">Repository</th><th class="sc-file">File</th>
+          <th class="sc-grp">Group</th><th class="sc-b64" title="Base64">b64</th>
+          <th class="sc-fetched" style="text-align:right">Fetched</th>
+          <th class="sc-alive"  style="text-align:right">Alive</th>
+          <th class="sc-dead"   style="text-align:right">Dead</th>
+          <th class="sc-rate"   style="text-align:right">Rate</th>
+          <th class="sc-avg"    style="text-align:right">Avg ms</th>
+          <th class="sc-min"    style="text-align:right">Min ms</th>
+        </tr></thead>
+        <tbody id="src-tb"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Toolbar -->
+  <div class="toolbar">
+    <input class="finput" id="filter-in" placeholder="filter name/host/source…" oninput="onFilter(this.value)">
+    <div id="filter-badge" onclick="clearSrcFilter()">✕ source filter</div>
+    <div class="tl-sep"></div>
+    <span style="font-size:9px;color:var(--dim);text-transform:uppercase;letter-spacing:.1em">Type</span>
+    <div class="tfbar" id="tf-1"></div>
+    <div class="tl-sep"></div>
+    <span style="font-size:9px;color:var(--dim);text-transform:uppercase;letter-spacing:.1em">Sort</span>
+    <div class="sort-grp">
+      <button class="sbtn on" id="sb-def"  onclick="setSort('idx')">Default</button>
+      <button class="sbtn"    id="sb-ping" onclick="setSort('ping')">Ping ↑</button>
+      <button class="sbtn"    id="sb-src"  onclick="setSort('src')">Source</button>
+      <button class="sbtn"    id="sb-net"  onclick="setSort('net')">Network</button>
+    </div>
+    <div class="tl-sep"></div>
+    <span class="prog-txt" id="prog-txt"></span>
+  </div>
+
+  <!-- Config table -->
+  <div class="tw">
+    <div class="msg" id="msg"><span class="spinner"></span><span>Loading sources…</span></div>
+    <table class="ctbl" id="ctbl" style="display:none">
+      <thead><tr>
+        <th class="ci">#</th>
+        <th class="cproto cc">Type</th>
+        <th class="cname">Name</th>
+        <th class="chost">Host</th>
+        <th class="cnet cc">Net</th>
+        <th class="csec cc">Sec</th>
+        <th class="csrc">Source</th>
+        <th class="cping cc">Ping</th>
+      </tr></thead>
+      <tbody id="tb"></tbody>
+    </table>
+  </div>
+
+  <!-- Ping progress bar -->
+  <div class="stat-row" id="ping-stat-row">
+    <span>Testing:</span>
+    <span><span class="pv" id="psr-done">0</span>/<span class="pv" id="psr-total">0</span></span>
+    <span>Alive: <span class="pv g" id="psr-alive">0</span></span>
+    <span>Rate: <span class="pv" id="psr-rate">0%</span></span>
+    <span>Elapsed: <span class="pv" id="psr-elapsed">0s</span></span>
+    <span id="psr-invalid" style="display:none">Invalid: <span class="pv r" id="psr-pf">0</span></span>
+    <span id="psr-stopped" style="display:none;color:var(--red);font-weight:700">⏹ stopped</span>
+  </div>
+</div>
+
+<!-- ═══════════════ TAB 2: SPEED ═══════════════ -->
+<div class="tab-panel" id="tab-2">
+  <div class="prog"><div class="prog-fill teal" id="sp-prog-fill"></div></div>
+
+  <!-- Stage 2 Sources panel — same style as Stage 1 -->
+  <div id="sp2-src-wrap">
+    <div id="sp2-src-hdr" onclick="toggleSp2Src()">
+      <span class="src-title">Sources · Speed Results</span>
+      <div class="src-counters">
+        <span id="sp2-sct-ok"   class="sc-ok">0 speed ok</span>
+        <span id="sp2-sct-fail" class="sc-fail">0 failed</span>
+        <span id="sp2-sct-s1"   style="color:var(--dim)">0 s1 alive</span>
+      </div>
+      <span class="src-arrow" id="sp2-src-arrow">▼</span>
+    </div>
+    <div id="sp2-src-body">
+      <table id="sp2-src-tbl">
+        <thead><tr>
+          <th class="sc-idx">#</th>
+          <th class="sc-st"></th>
+          <th class="sc-repo">Repository</th>
+          <th class="sc-file">File</th>
+          <th class="sc-grp">Group</th>
+          <th class="sc-alive"  style="text-align:right">S1 Alive</th>
+          <th class="sc-alive"  style="text-align:right">S2 OK</th>
+          <th class="sc-dead"   style="text-align:right">S2 Fail</th>
+          <th class="sc-rate"   style="text-align:right">Rate</th>
+          <th class="sc-avg"    style="text-align:right">Best MB/s</th>
+          <th class="sc-min"    style="text-align:right">Avg MB/s</th>
+        </tr></thead>
+        <tbody id="sp2-src-tb"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Toolbar -->
+  <div class="toolbar">
+    <input class="finput" id="sp-filter-in" placeholder="filter name/host/source…" oninput="onSpFilter(this.value)">
+    <div id="sp-filter-badge" onclick="clearSpSrcFilter()">✕ source filter</div>
+    <div class="tl-sep"></div>
+    <span style="font-size:9px;color:var(--dim);text-transform:uppercase;letter-spacing:.1em">Type</span>
+    <div class="tfbar" id="tf-2"></div>
+    <div class="tl-sep"></div>
+    <span style="font-size:9px;color:var(--dim);text-transform:uppercase;letter-spacing:.1em">Sort</span>
+    <div class="sort-grp">
+      <button class="sbtn on" id="sp-sb-def"   onclick="setSpSort('def')">Default</button>
+      <button class="sbtn"    id="sp-sb-speed"  onclick="setSpSort('speed')">Speed ↓</button>
+      <button class="sbtn"    id="sp-sb-ping1"  onclick="setSpSort('ping1')">Ping1 ↑</button>
+      <button class="sbtn"    id="sp-sb-ping2"  onclick="setSpSort('ping2')">Ping2 ↑</button>
+      <button class="sbtn"    id="sp-sb-src"    onclick="setSpSort('src')">Source</button>
+    </div>
+    <div class="tl-sep"></div>
+    <span class="prog-txt" id="sp-prog-txt"></span>
+  </div>
+
+  <!-- Speed table or hint -->
+  <div class="tw" id="sp-tw">
+    <div class="sp-hint" id="sp-hint">
+      <div class="big">⬇</div>
+      <p>Stage 2 — Speed Test<br>
+      Runs <strong>re-ping → download speed</strong> through the same xray session.<br>
+      Only <strong>Ping OK</strong> configs from Stage 1 are tested.<br><br>
+      Click <strong style="color:#f0abfc">▶ Run Speed Test</strong> to start.</p>
+    </div>
+    <table class="ctbl" id="sp-ctbl" style="display:none">
+      <thead><tr>
+        <th class="ci">#</th>
+        <th class="cproto cc">Type</th>
+        <th class="cname">Name</th>
+        <th class="chost">Host</th>
+        <th class="cnet cc">Net</th>
+        <th class="csec cc">Sec</th>
+        <th class="csrc">Source</th>
+        <th class="csp-ping1 cc">Ping 1</th>
+        <th class="csp-ping2 cc">Re-Ping</th>
+        <th class="csp-speed cc">Speed</th>
+      </tr></thead>
+      <tbody id="sp-tb"></tbody>
+    </table>
+  </div>
+
+  <!-- Speed progress bar -->
+  <div class="stat-row" id="sp-stat-row">
+    <span>Testing:</span>
+    <span><span class="pv" id="ssr-done">0</span>/<span class="pv" id="ssr-total">0</span></span>
+    <span>OK: <span class="pv g" id="ssr-ok">0</span></span>
+    <span>Avg: <span class="pv" id="ssr-avg">—</span> MB/s</span>
+    <span>Elapsed: <span class="pv" id="ssr-elapsed">0s</span></span>
+  </div>
+</div>
+
+<!-- ═══════════════ TAB 3: AUTO RUN ═══════════════ -->
+<div class="tab-panel active" id="tab-3">
+  <div style="flex:1;overflow-y:auto;min-height:0;padding:18px 20px;display:flex;flex-direction:column;gap:16px">
+
+    <!-- Settings export / import -->
+    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+      <button class="btn ghost" onclick="exportSettings()" title="Download all settings as a JSON file">⬇ Export Settings</button>
+      <button class="btn ghost" onclick="importSettings()" title="Replace settings from a JSON file">⬆ Import Settings</button>
+      <button class="btn ghost" onclick="openSettingsFolder()" title="Open the settings folder (%LOCALAPPDATA%\\vair-collector)">📁 Open folder</button>
+      <input type="file" id="import-file" accept=".json,application/json" style="display:none" onchange="handleImportFile(event)">
+      <span style="font-size:9px;color:var(--dim)">Sources, GitHub config and timings · stored in %LOCALAPPDATA%\\vair-collector</span>
+    </div>
+
+    <!-- Engines card -->
+    <div class="sched-card">
+      <div class="scard-hdr">⚙ Engines</div>
+      <div class="scard-body" style="display:flex;flex-direction:column;gap:10px">
+        <span style="font-size:9px;color:var(--dim);line-height:1.5">Select the engine binaries on your computer. <b style="color:var(--text)">xray</b> tests VLESS / VMess / Trojan / Shadowsocks; <b style="color:var(--text)">sing-box</b> adds Hysteria2 / TUIC. Empty = the binary passed on the command line / auto-detected.</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="sched-lbl" style="margin-bottom:0;width:80px;flex-shrink:0">xray</span>
+          <span id="engine-xray-status" style="font-size:10px;color:var(--dim);flex:1;min-width:120px">…</span>
+          <button type="button" class="btn ghost" style="flex-shrink:0;padding:2px 10px" onclick="pickEngine('xray')">Browse…</button>
+          <button type="button" class="btn ghost" id="engine-xray-clear" style="flex-shrink:0;padding:2px 10px;display:none" onclick="clearEngine('xray')">Reset</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="sched-lbl" style="margin-bottom:0;width:80px;flex-shrink:0">sing-box</span>
+          <span id="engine-singbox-status" style="font-size:10px;color:var(--dim);flex:1;min-width:120px">…</span>
+          <button type="button" class="btn ghost" style="flex-shrink:0;padding:2px 10px" onclick="pickEngine('singbox')">Browse…</button>
+          <button type="button" class="btn ghost" id="engine-singbox-clear" style="flex-shrink:0;padding:2px 10px;display:none" onclick="clearEngine('singbox')">Reset</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings card -->
+    <div class="sched-card">
+      <div class="scard-hdr">⏱ Schedule Settings</div>
+      <div class="scard-body" style="display:flex;flex-direction:column;gap:14px">
+
+        <!-- Row 1: interval + delay -->
+        <div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start">
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label class="sched-lbl">Interval between runs</label>
+            <div style="display:flex;align-items:center;gap:6px">
+              <input class="sched-in" id="sched-interval" type="number" min="1" max="10080" value="120" onchange="saveSchedule()">
+              <span style="font-size:10px;color:var(--dim)">minutes</span>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label class="sched-lbl">Initial delay</label>
+            <div style="display:flex;align-items:center;gap:6px">
+              <input class="sched-in" id="sched-delay" type="number" min="0" max="1440" value="0" onchange="saveSchedule()">
+              <span style="font-size:10px;color:var(--dim)">minutes (0 = immediately)</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Row 1b: protocols to load & test -->
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <label class="sched-lbl">Protocols to load &amp; test</label>
+          <div id="sched-protocols" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+          <span id="sched-proto-note" style="font-size:9px;color:var(--dim)"></span>
+        </div>
+
+        <!-- Row 2: timer mode toggle -->
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <label class="sched-lbl">Interval timer mode</label>
+          <div style="display:flex;gap:6px">
+            <button class="sched-mode-btn on" id="sched-mode-seq" onclick="setSchedMode('seq')">
+              Sequential
+            </button>
+            <button class="sched-mode-btn" id="sched-mode-par" onclick="setSchedMode('par')">
+              Parallel
+            </button>
+          </div>
+          <span id="sched-mode-desc" style="font-size:9px;color:var(--dim);line-height:1.5">
+            <b style="color:var(--text)">Sequential:</b> interval starts <em>after</em> the test finishes (total cycle = test + interval)
+          </span>
+        </div>
+
+        <!-- Row 3: GitHub publish toggle + min speed filter -->
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <label class="sched-lbl" style="margin-bottom:0">Publish to GitHub after each run</label>
+            <button class="sched-mode-btn" id="sched-gh-toggle" onclick="toggleGithub()">OFF</button>
+          </div>
+          <div id="sched-gh-opts" style="display:none;flex-direction:column;gap:8px;padding:8px 10px;background:var(--bg3);border:1px solid var(--border2);border-radius:3px">
+            <div id="sched-gh-dest" style="font-size:9px;color:var(--dim)">→ configure destination in the GitHub Publish panel</div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <label class="sched-lbl" style="margin-bottom:0">Minimum speed to publish</label>
+              <div style="display:flex;align-items:center;gap:6px">
+                <input class="sched-in" id="sched-min-speed" type="number" min="0" max="1000" step="0.5" value="5" oninput="updateGhPreview()" onchange="saveSchedule()">
+                <span style="font-size:10px;color:var(--dim)">MB/s</span>
+              </div>
+              <span style="font-size:9px;color:var(--dim)">(0 = publish all Ping OK configs regardless of speed)</span>
+            </div>
+            <div id="sched-gh-preview" style="font-size:9px;color:var(--dim)"></div>
+          </div>
+        </div>
+
+        <!-- Row 3b: save configs to a local file after each run -->
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <label class="sched-lbl" style="margin-bottom:0">Save configs to a file after each run</label>
+            <button class="sched-mode-btn" id="sched-file-toggle" onclick="toggleSaveFile()">OFF</button>
+          </div>
+          <div id="sched-file-opts" style="display:none;flex-direction:column;gap:8px;padding:8px 10px;background:var(--bg3);border:1px solid var(--border2);border-radius:3px">
+            <div id="file-targets" style="display:flex;flex-direction:column;gap:6px"></div>
+            <button type="button" class="btn ghost" style="align-self:flex-start;padding:2px 10px" onclick="addFileTarget()">+ Add file</button>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <label class="sched-lbl" style="margin-bottom:0">Minimum speed to save</label>
+              <div style="display:flex;align-items:center;gap:6px">
+                <input class="sched-in" id="sched-file-min-speed" type="number" min="0" max="1000" step="0.5" value="5" onchange="saveSchedule()">
+                <span style="font-size:10px;color:var(--dim)">MB/s</span>
+              </div>
+              <span style="font-size:9px;color:var(--dim)">(0 = save all Ping OK configs; independent from GitHub)</span>
+            </div>
+            <span style="font-size:9px;color:var(--dim)">Each file gets the chosen protocols (e.g. only VLESS → vless_alive.txt). Written after every run.</span>
+          </div>
+        </div>
+
+        <!-- Row 3c: rename configs (GeoIP country / flag) -->
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <label class="sched-lbl" style="margin-bottom:0">Rename configs (country &amp; flag by GeoIP)</label>
+            <button class="sched-mode-btn" id="sched-rename-toggle" onclick="toggleRename()">OFF</button>
+          </div>
+          <div id="sched-rename-opts" style="display:none;flex-direction:column;gap:10px;padding:8px 10px;background:var(--bg3);border:1px solid var(--border2);border-radius:3px">
+            <span style="font-size:9px;color:var(--dim);line-height:1.5">Select the MaxMind <b style="color:var(--text)">GeoLite2</b> database files on your computer. Without them, configs keep their original names. <b style="color:var(--text)">Country</b> sets the flag &amp; name; <b style="color:var(--text)">ASN</b> adds Cloudflare / anycast detection.</span>
+
+            <!-- Country DB -->
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="sched-lbl" style="margin-bottom:0;width:150px;flex-shrink:0">GeoLite2-Country.mmdb</span>
+              <span id="geo-country-status" style="font-size:10px;color:var(--dim);flex:1;min-width:120px">not selected</span>
+              <button type="button" class="btn ghost" style="flex-shrink:0;padding:2px 10px" onclick="document.getElementById('geo-country-file').click()">Choose file…</button>
+              <button type="button" class="btn ghost" id="geo-country-clear" style="flex-shrink:0;padding:2px 10px;display:none" onclick="clearGeoDB('country')">Clear</button>
+              <input type="file" id="geo-country-file" accept=".mmdb" style="display:none" onchange="uploadGeoDB('country', event)">
+            </div>
+
+            <!-- ASN DB -->
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="sched-lbl" style="margin-bottom:0;width:150px;flex-shrink:0">GeoLite2-ASN.mmdb</span>
+              <span id="geo-asn-status" style="font-size:10px;color:var(--dim);flex:1;min-width:120px">not selected</span>
+              <button type="button" class="btn ghost" style="flex-shrink:0;padding:2px 10px" onclick="document.getElementById('geo-asn-file').click()">Choose file…</button>
+              <button type="button" class="btn ghost" id="geo-asn-clear" style="flex-shrink:0;padding:2px 10px;display:none" onclick="clearGeoDB('asn')">Clear</button>
+              <input type="file" id="geo-asn-file" accept=".mmdb" style="display:none" onchange="uploadGeoDB('asn', event)">
+            </div>
+
+            <span id="geo-hint" style="font-size:9px;color:var(--dim)">Download the free databases from maxmind.com (GeoLite2 Country &amp; ASN, MMDB format).</span>
+          </div>
+        </div>
+
+        <!-- Row 4: start/stop -->
+        <div style="display:flex;gap:6px;align-items:center;padding-top:4px;border-top:1px solid var(--border)">
+          <button class="btn green" id="btn-sched-start" onclick="doSchedStart()">▶ Start Auto Run</button>
+          <button class="btn red"   id="btn-sched-stop"  onclick="doSchedStop()" disabled>⏹ Stop</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Testing settings card -->
+    <div class="sched-card">
+      <div class="scard-hdr">⚙ Testing Settings</div>
+      <div class="scard-body" style="display:flex;flex-direction:column;gap:14px">
+        <div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start">
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label class="sched-lbl">Ping concurrency</label>
+            <input class="sched-in" id="set-ping-conc" type="number" min="1" max="200" onchange="saveTestingSettings()">
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label class="sched-lbl">Speed concurrency</label>
+            <input class="sched-in" id="set-speed-conc" type="number" min="1" max="100" onchange="saveTestingSettings()">
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label class="sched-lbl">Warm-up timeout</label>
+            <div style="display:flex;align-items:center;gap:6px">
+              <input class="sched-in" id="set-warmup-timeout" type="number" min="200" max="20000" step="100" onchange="saveTestingSettings()">
+              <span style="font-size:10px;color:var(--dim)">ms</span>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label class="sched-lbl">Ping timeout</label>
+            <div style="display:flex;align-items:center;gap:6px">
+              <input class="sched-in" id="set-ping-timeout" type="number" min="200" max="10000" step="100" onchange="saveTestingSettings()">
+              <span style="font-size:10px;color:var(--dim)">ms</span>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label class="sched-lbl">Speed duration</label>
+            <div style="display:flex;align-items:center;gap:6px">
+              <input class="sched-in" id="set-speed-duration" type="number" min="1" max="60" onchange="saveTestingSettings()">
+              <span style="font-size:10px;color:var(--dim)">sec</span>
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label class="sched-lbl">Ping URL</label>
+            <input class="sched-in" id="set-ping-url" type="text" style="width:100%;text-align:left" onchange="saveTestingSettings()">
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label class="sched-lbl">Speed URL</label>
+            <input class="sched-in" id="set-speed-url" type="text" style="width:100%;text-align:left" onchange="saveTestingSettings()">
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <label class="sched-lbl">Speed fallback URL <span style="color:var(--dim);text-transform:none;letter-spacing:0">(only on HTTP 429; <code>__none</code> = off)</span></label>
+            <input class="sched-in" id="set-speed-fallback" type="text" style="width:100%;text-align:left" onchange="saveTestingSettings()">
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- GitHub publish card -->
+    <div class="sched-card" id="gh-publish-card">
+      <div class="scard-hdr">📤 GitHub Publish</div>
+      <div class="scard-body" style="display:flex;flex-direction:column;gap:12px">
+        <div style="font-size:9px;color:var(--dim)">Destination for auto-publish (Auto Run → “Publish to GitHub after each run”).</div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap">
+          <div style="display:flex;flex-direction:column;gap:4px;flex:1;min-width:160px">
+            <label class="sched-lbl">Owner (user / org)</label>
+            <input class="sched-in" id="set-gh-owner" type="text" style="width:100%;text-align:left" autocomplete="off" spellcheck="false" onchange="saveTestingSettings()">
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;flex:1;min-width:160px">
+            <label class="sched-lbl">Repository</label>
+            <input class="sched-in" id="set-gh-repo" type="text" style="width:100%;text-align:left" autocomplete="off" spellcheck="false" onchange="saveTestingSettings()">
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px">
+          <label class="sched-lbl">Files (per-protocol)</label>
+          <div id="gh-targets" style="display:flex;flex-direction:column;gap:6px"></div>
+          <button type="button" class="btn ghost" style="align-self:flex-start;padding:2px 10px" onclick="addGhTarget()">+ Add file</button>
+          <span style="font-size:9px;color:var(--dim)">Publish selected protocols into separate files in the repo (e.g. VLESS → vless_alive.txt; Trojan + SS → trojan_ss.txt).</span>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px">
+          <label class="sched-lbl">Personal Access Token (PAT)</label>
+          <div style="display:flex;align-items:stretch;gap:4px">
+            <input class="sched-in" id="set-gh-pat" type="password" style="flex:1;text-align:left" autocomplete="off" spellcheck="false" onchange="saveTestingSettings()">
+            <button type="button" class="btn ghost" style="flex-shrink:0;padding:0 10px" onclick="toggleGhPatVisible(this)" title="Show / hide token">👁</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Config sources card -->
+    <div class="sched-card">
+      <div class="scard-hdr" style="display:flex;align-items:center;justify-content:space-between">
+        <span>📡 Config Sources</span>
+        <span id="src-count-lbl" style="font-weight:400;color:var(--dim)">0 sources</span>
+      </div>
+      <div class="scard-body" style="display:flex;flex-direction:column;gap:10px">
+        <div id="src-group-tabs" style="display:flex;gap:4px;flex-wrap:wrap"></div>
+        <div id="src-files" style="display:none;flex-direction:column;gap:4px"></div>
+        <div id="src-list" style="display:flex;flex-direction:column;gap:0;max-height:280px;overflow-y:auto"></div>
+        <div style="display:flex;gap:6px;align-items:flex-start;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:10px">
+          <textarea class="sched-in" id="src-add-urls" rows="2" placeholder="https://…/vless.txt&#10;one URL per line — paste several to add them all" style="flex:1;min-width:240px;width:auto;text-align:left;resize:vertical;line-height:1.5"></textarea>
+          <input class="sched-in" id="src-add-group" type="text" placeholder="group" style="width:90px;text-align:left">
+          <button class="btn ghost" onclick="addSource()">+ Add</button>
+          <button class="btn ghost" onclick="addSourceFiles()" title="Add local config file(s) as sources — read fresh from disk on each run">📄 Add file(s)</button>
+          <button class="btn teal" onclick="applySourcesReload()" title="Save sources and re-fetch all">↺ Apply &amp; Reload</button>
+        </div>
+        <div style="font-size:9px;color:var(--dim)">URLs and local files are both sources. Each row shows how many configs it contributed after a fetch. Click to select (Ctrl / Shift for multi), drag to reorder, double-click to edit, right-click for actions. Local files are re-read from disk on “Apply &amp; Reload” (actualization). Changes save automatically.</div>
+      </div>
+    </div>
+
+    <!-- Status card -->
+    <div class="sched-card" id="sched-status-card" style="display:none">
+      <div class="scard-hdr">Status</div>
+      <div class="scard-body" style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="sched-dot" id="sched-dot"></span>
+          <span id="sched-phase-txt" style="font-size:12px;color:var(--text);font-weight:700">—</span>
+        </div>
+        <span id="sched-next-txt" style="font-size:11px;color:var(--dim)"></span>
+        <span id="sched-run-num" style="font-size:10px;color:var(--dim)"></span>
+      </div>
+    </div>
+
+    <!-- Run history -->
+    <div class="sched-card" style="display:flex;flex-direction:column">
+      <div class="scard-hdr" style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+        <span>Run History</span>
+        <div style="display:flex;align-items:center;gap:8px;font-weight:400;text-transform:none;letter-spacing:0">
+          <span id="sched-run-count" style="color:var(--dim)">0 runs</span>
+          <span style="color:var(--border2)">·</span>
+          <span style="color:var(--dim)">Keep last</span>
+          <input class="sched-in" id="set-snapshot-keep" type="number" min="1" max="50" value="5" style="width:54px" onchange="saveTestingSettings()" title="How many run snapshots to keep for the View button">
+        </div>
+      </div>
+      <div id="sched-log-list" style="overflow-y:auto;padding:8px 0;display:flex;flex-direction:column;gap:8px;max-height:50vh">
+        <div id="sched-empty-hint" style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:120px;color:var(--dim);font-size:12px;gap:8px">
+          <span style="font-size:28px">📋</span>
+          <span>Run history will appear here after the first automated test</span>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ═══════════════ TAB 4: RENAME PREVIEW ═══════════════ -->
+<div class="tab-panel" id="tab-4">
+  <div style="flex:1;overflow-y:auto;min-height:0">
+    <div style="padding:12px 16px 8px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <button class="btn ghost" onclick="loadRenamePreview()">↺ Refresh</button>
+      <span id="ren-count" style="font-size:11px;color:var(--dim)">No data yet</span>
+      <div class="tl-sep"></div>
+      <span style="font-size:9px;color:var(--dim);text-transform:uppercase;letter-spacing:.1em">Type</span>
+      <div class="tfbar" id="tf-4"></div>
+    </div>
+    <table class="ctbl" id="ren-tbl">
+      <thead><tr>
+        <th style="width:36px">#</th>
+        <th class="cproto cc">Type</th>
+        <th style="width:34%">Original Name</th>
+        <th style="width:34%">Renamed</th>
+        <th style="width:14%">Host</th>
+        <th style="width:14%">Exit IP</th>
+      </tr></thead>
+      <tbody id="ren-tb"></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+'use strict';
+// ── State ──────────────────────────────────────────────────────────────────
+let srcs         = {};
+let entries      = {};
+let sortMode     = 'idx';   // Default = index order
+let filterText   = '';
+let filterSrcIdx = null;
+let pingRunning  = false;
+let fetchRunning = false;
+let speedRunning = false;
+let totalSrcs    = 0;
+
+let spSortMode    = 'def';  // Default = index order (ping asc)
+let spFilterText  = '';
+let spFilterSrcIdx= null;
+
+let currentTab = 3;
+
+// ── Color palette ──────────────────────────────────────────────────────────
+const SRC_COLORS = [
+  ['#f87171','rgba(248,113,113,.12)','rgba(248,113,113,.3)'],
+  ['#60a5fa','rgba(96,165,250,.12)','rgba(96,165,250,.3)'],
+  ['#4ade80','rgba(74,222,128,.12)','rgba(74,222,128,.3)'],
+  ['#c084fc','rgba(192,132,252,.12)','rgba(192,132,252,.3)'],
+  ['#fb923c','rgba(251,146,60,.12)','rgba(251,146,60,.3)'],
+  ['#22d3ee','rgba(34,211,238,.12)','rgba(34,211,238,.3)'],
+  ['#e8c547','rgba(232,197,71,.12)','rgba(232,197,71,.3)'],
+  ['#2dd4bf','rgba(45,212,191,.12)','rgba(45,212,191,.3)'],
+];
+function srcColor(idx){ return SRC_COLORS[idx % SRC_COLORS.length]; }
+
+// ── Tab switching ──────────────────────────────────────────────────────────
+function switchTab(n) {
+  currentTab = n;
+  [1,2,3,4].forEach(i => {
+    document.getElementById('tab-btn-'+i).classList.toggle('active', i===n);
+    document.getElementById('tab-'+i).classList.toggle('active', i===n);
+  });
+  document.getElementById('hdr-chips-p1').style.display = n===1 ? '' : 'none';
+  document.getElementById('hdr-chips-p2').style.display = n===2 ? '' : 'none';
+  // In read-only snapshot mode the live test buttons stay hidden in every tab.
+  document.getElementById('btns-p1').style.display = (n===1 && !SNAPSHOT_ID) ? '' : 'none';
+  document.getElementById('btns-p2').style.display = (n===2 && !SNAPSHOT_ID) ? '' : 'none';
+  if (n === 2) {
+    const hasAlive = Object.values(entries).some(e => e.status === 'ok');
+    if (hasAlive) {
+      document.getElementById('sp-hint').style.display  = 'none';
+      document.getElementById('sp-ctbl').style.display  = '';
+    }
+    rebuildSpeedTable();
+    updateSpeedStats();
+    updateSp2SrcPanel();
+  }
+  if (n === 3) { renderSchedLogs(); }
+  if (n === 4) { loadRenamePreview(); }
+}
+
+// ── SSE ────────────────────────────────────────────────────────────────────
+// When opened as /?snapshot=ID the page is a read-only viewer of a saved
+// snapshot: no live stream, no testing — it just loads that snapshot's data.
+const SNAPSHOT_ID = new URLSearchParams(location.search).get('snapshot');
+let es = null;
+if (!SNAPSHOT_ID) {
+  es = new EventSource('/api/stream');
+  es.onmessage = e => { try { dispatch(JSON.parse(e.data)); } catch(_){} };
+  es.onerror   = () => { document.getElementById('sinfo').textContent = 'disconnected — retrying…'; };
+}
+
+function dispatch(ev) {
+  switch(ev.type) {
+    case 'server_info':    onServerInfo(ev.payload);    break;
+    case 'sources_init':   onSourcesInit(ev.payload);   break;
+    case 'source_update':  onSourceUpdate(ev.payload);  break;
+    case 'fetch_start':    onFetchStart(ev.payload);    break;
+    case 'fetch_done':     onFetchDone(ev.payload);     break;
+    case 'entry_update':   onEntryUpdate(ev.payload);   break;
+    case 'ping_start':     onPingStart(ev.payload);     break;
+    case 'ping_progress':  onPingProgress(ev.payload);  break;
+    case 'ping_done':      onPingDone(ev.payload);      break;
+    case 'speed_start':    onSpeedStart(ev.payload);    break;
+    case 'speed_progress': onSpeedProgress(ev.payload); break;
+    case 'speed_done':     onSpeedDone(ev.payload);     break;
+    // Schedule events
+    case 'sched_run_start':  onSchedRunStart(ev.payload);  break;
+    case 'sched_run_done':   onSchedRunDone(ev.payload);   break;
+    case 'sched_phase':      onSchedPhase(ev.payload);     break;
+    case 'sched_countdown':  onSchedCountdown(ev.payload); break;
+    case 'sched_stopped':    onSchedStopped();              break;
+    case 'sched_running':    onSchedRunning(ev.payload);   break;
+    case 'sched_logs_init':  onSchedLogsInit(ev.payload);  break;
+    case 'snapshots':        onSnapshots(ev.payload);      break;
+  }
+}
+
+// ── Server info ────────────────────────────────────────────────────────────
+function onServerInfo(p) {
+  document.getElementById('si-xray').textContent = p.xray || '—';
+  totalSrcs = p.sources || 0;
+}
+
+// ── Sources init ───────────────────────────────────────────────────────────
+function onSourcesInit(list) {
+  srcs = {}; entries = {};
+  s1RowEls.clear(); s2RowEls.clear();
+  document.getElementById('tb').innerHTML   = '';
+  document.getElementById('sp-tb').innerHTML = '';
+  document.getElementById('ctbl').style.display    = 'none';
+  document.getElementById('sp-ctbl').style.display = 'none';
+  document.getElementById('sp-hint').style.display = '';
+  document.getElementById('msg').style.display = 'flex';
+  document.getElementById('msg').innerHTML = '<span class="spinner"></span><span>Fetching sources…</span>';
+  document.getElementById('src-tb').innerHTML = '';
+  list.forEach(s => { srcs[s.index] = s; appendSrcRow(s); });
+  updateSrcCounters();
+  updateGlobalStats();
+}
+
+function onFetchStart(total) {
+  fetchRunning = true;
+  setProg('prog-fill', 0, 'indeterminate');
+  document.getElementById('btn-ping').disabled      = true;
+  document.getElementById('btn-ping-stop').disabled = true;
+  document.getElementById('btn-reload').disabled    = true;
+  document.getElementById('btn-speed').disabled     = true;
+}
+
+function onSourceUpdate(s) {
+  srcs[s.index] = s;
+  updateSrcRow(s);
+  updateSrcCounters();
+}
+
+function onFetchDone(p) {
+  fetchRunning = false;
+  setProg('prog-fill', 100, 'green');
+  setTimeout(() => setProg('prog-fill', 0, ''), 1000);
+
+  entries = {};
+  if (p.entries) p.entries.forEach(e => entries[e.index] = e);
+  rebuildTable();
+  updateGlobalStats();
+  updateAllSrcPingStats();
+
+  const n = Object.keys(entries).length;
+  document.getElementById('btn-ping').disabled      = n === 0;
+  document.getElementById('btn-ping-stop').disabled = true;
+  document.getElementById('btn-export').disabled    = true;
+  document.getElementById('btn-reload').disabled    = false;
+  document.getElementById('btn-speed').disabled     = true; // needs ping first
+  document.getElementById('msg').style.display   = 'none';
+  document.getElementById('ctbl').style.display  = '';
+  document.getElementById('prog-txt').textContent = 'Fetched ' + n + ' configs from ' + Object.keys(srcs).length + ' sources';
+  document.getElementById('tab1-cnt').textContent = n;
+}
+
+function onEntryUpdate(e) {
+  entries[e.index] = e;
+  // Tab 1 — refresh the row in place immediately (fresh numbers, no hover
+  // flicker), then debounce a re-sort so a Ping/Net/Source sort re-orders live
+  // during the test without rebuilding on every single result.
+  updateRow(e);
+  scheduleResort();
+  updateSrcRowPingStats(e.src_idx);
+  updateGlobalStats();
+
+  // Tab 2: if it just became PingOK — show the table and add the row
+  if (e.status === 'ok') {
+    const hint = document.getElementById('sp-hint');
+    const tbl  = document.getElementById('sp-ctbl');
+    if (hint.style.display !== 'none') {
+      hint.style.display = 'none';
+      tbl.style.display  = '';
+    }
+    // If Tab 2 is open — rebuild (or add the row)
+    if (currentTab === 2) {
+      rebuildSpeedTable();
+    }
+  }
+
+  // Tab 2: update the speed row
+  if (e.speed_status && e.speed_status !== '') {
+    updateSpeedRow(e);
+    updateSpeedStats();
+    if (currentTab === 2) updateSp2SrcPanel();
+  }
+}
+
+// ── Ping events ────────────────────────────────────────────────────────────
+function onPingStart(p) {
+  pingRunning = true;
+  const testable = (typeof p === 'object' ? p.testable : p) || 0;
+  const parseFailed = (typeof p === 'object' ? p.parse_failed : 0) || 0;
+  document.getElementById('btn-ping').disabled      = true;
+  document.getElementById('btn-ping-stop').disabled = false;
+  document.getElementById('btn-export').disabled    = true;
+  document.getElementById('btn-speed').disabled     = true;
+  document.getElementById('ping-stat-row').classList.add('vis');
+  document.getElementById('psr-total').textContent   = testable;
+  document.getElementById('psr-done').textContent    = '0';
+  document.getElementById('psr-alive').textContent   = '0';
+  document.getElementById('psr-rate').textContent    = '0%';
+  document.getElementById('psr-stopped').style.display = 'none';
+  const pfEl = document.getElementById('psr-invalid');
+  if (parseFailed > 0) {
+    pfEl.style.display = '';
+    document.getElementById('psr-pf').textContent = parseFailed;
+  } else {
+    pfEl.style.display = 'none';
+  }
+  if (parseFailed > 0) {
+    document.getElementById('prog-txt').textContent = 'Skipping ' + parseFailed + ' invalid configs…';
+  }
+  setProg('prog-fill', 0, '');
+  window._pingTestable = testable;
+}
+
+function onPingProgress(p) {
+  // alive/done/rate are updated via onEntryUpdate -> updatePingStats().
+  // Only elapsed and the progress text here — they come from the server and aren't duplicated.
+  document.getElementById('psr-elapsed').textContent = fmtMs(p.elapsed);
+  const testable = window._pingTestable || p.total || 1;
+  document.getElementById('prog-txt').textContent =
+    'Pinging: ' + p.done + '/' + testable + ' · alive: ' + p.alive + ' · ' + fmtMs(p.elapsed);
+}
+
+function onPingDone(p) {
+  pingRunning = false;
+  setProg('prog-fill', 100, 'green');
+  setTimeout(() => setProg('prog-fill', 0, ''), 1500);
+  document.getElementById('btn-ping').disabled      = false;
+  document.getElementById('btn-ping-stop').disabled = true;
+  document.getElementById('btn-export').disabled    = false;
+  document.getElementById('btn-speed').disabled     = false;
+  rebuildTable();
+  updatePingStats();         // single source — header + stat bar from entries[]
+  updateAllSrcPingStats();
+
+  // elapsed comes from the server (more accurate than client-side)
+  document.getElementById('psr-elapsed').textContent = fmtMs(p.elapsed);
+
+  const done    = p.done     || 0;
+  const testable = p.testable || done;
+  const alive   = p.alive    || 0;
+  const pf      = p.parse_failed || 0;
+  const stopped = p.stopped  || false;
+
+  let txt = (stopped ? '⏹ Stopped · ' : 'Done · ') +
+    'alive: ' + alive + '/' + done +
+    (testable > done ? ' (tested ' + done + '/' + testable + ')' : '') +
+    ' · ' + fmtMs(p.elapsed);
+  if (pf > 0) txt += ' · ' + pf + ' invalid skipped';
+  document.getElementById('prog-txt').textContent = txt;
+  document.getElementById('psr-stopped').style.display = stopped ? '' : 'none';
+
+  // Tab2 badge + show the Stage 2 table with already-alive configs
+  const aliveCount = Object.values(entries).filter(e => e.status === 'ok').length;
+  document.getElementById('tab2-cnt').textContent = aliveCount;
+  if (aliveCount > 0) {
+    document.getElementById('sp-hint').style.display  = 'none';
+    document.getElementById('sp-ctbl').style.display  = '';
+    rebuildSpeedTable();
+  }
+}
+
+// ── Speed events ───────────────────────────────────────────────────────────
+function onSpeedStart(p) {
+  speedRunning = true;
+  document.getElementById('btn-speed').disabled      = true;
+  document.getElementById('btn-speed-stop').disabled = false;
+  document.getElementById('btn-speed-exp').disabled  = true;
+  document.getElementById('sp-stat-row').classList.add('vis');
+  document.getElementById('ssr-total').textContent = p.total;
+  setProg('sp-prog-fill', 0, 'teal');
+  document.getElementById('sp-hint').style.display  = 'none';
+  document.getElementById('sp-ctbl').style.display  = '';
+  rebuildSpeedTable();
+}
+
+function onSpeedProgress(p) {
+  const pct = p.total > 0 ? (p.done / p.total * 100) : 0;
+  setProg('sp-prog-fill', pct, 'teal');
+  document.getElementById('ssr-done').textContent    = p.done;
+  document.getElementById('ssr-ok').textContent      = p.ok;
+  document.getElementById('ssr-elapsed').textContent = fmtMs(p.elapsed);
+  updateSpeedStats();
+  document.getElementById('sp-prog-txt').textContent =
+    'Speed: '+p.done+'/'+p.total+' · ok: '+p.ok+' · '+fmtMs(p.elapsed);
+}
+
+function onSpeedDone(p) {
+  speedRunning = false;
+  setProg('sp-prog-fill', 100, 'teal');
+  setTimeout(() => setProg('sp-prog-fill', 0, ''), 1800);
+  document.getElementById('btn-speed').disabled      = false;
+  document.getElementById('btn-speed-stop').disabled = true;
+  document.getElementById('btn-speed-exp').disabled  = false;
+  updateSpeedStats();
+  rebuildSpeedTable();
+  updateSp2SrcPanel();
+  document.getElementById('sp-prog-txt').textContent =
+    'Done · ok: '+p.ok+'/'+p.total+' · '+fmtMs(p.elapsed);
+  document.getElementById('tab2-cnt').textContent = p.ok;
+}
+
+// ── Sources panel ──────────────────────────────────────────────────────────
+let srcOpen = false;
+function toggleSrc() {
+  srcOpen = !srcOpen;
+  document.getElementById('src-body').classList.toggle('open', srcOpen);
+  document.getElementById('src-arrow').classList.toggle('open', srcOpen);
+}
+
+function appendSrcRow(s)  { document.getElementById('src-tb').appendChild(buildSrcRow(s)); }
+function updateSrcRow(s)  { const o = document.getElementById('sr'+s.index); if(o) o.replaceWith(buildSrcRow(s)); else appendSrcRow(s); }
+
+function buildSrcRow(s) {
+  const tr = document.createElement('tr');
+  tr.id = 'sr'+s.index;
+  // When a type filter is active, show the per-source count of matching configs
+  // instead of the raw fetched total.
+  const fetchedCount = protoFilter.size ? srcConfigCount(s.index) : s.fetched;
+  if (filterSrcIdx === s.index) tr.classList.add('active-filter');
+  tr.onclick = () => setSrcFilter(s.index);
+  const icon = {ok:'✅',empty:'○',failed:'❌',fetching:'⏳',pending:'·'}[s.status]||'·';
+  const repoShort = s.repo.length>28?s.repo.slice(0,27)+'…':s.repo;
+  const fileShort = (s.file||'').length>18?(s.file||'').slice(0,17)+'…':(s.file||'');
+  const errHtml = s.status==='failed' ? '<div class="src-err" title="'+x(s.err||'')+'">'+x(s.err||'error')+'</div>' : '';
+  const statsHtml = '<td class="sc-alive"  style="text-align:right;color:var(--dim)">—</td>'+
+    '<td class="sc-dead" style="text-align:right;color:var(--dim)">—</td>'+
+    '<td class="sc-rate" style="text-align:right;color:var(--dim)">—</td>'+
+    '<td class="sc-avg"  style="text-align:right;color:var(--dim)">—</td>'+
+    '<td class="sc-min"  style="text-align:right;color:var(--dim)">—</td>';
+  tr.innerHTML =
+    '<td class="sc-idx" style="color:var(--dim)">'+(s.index+1)+'</td>'+
+    '<td class="sc-st"><span>'+icon+'</span></td>'+
+    '<td class="sc-repo"><div class="repo-name" title="'+x(s.repo)+'">'+x(repoShort)+'</div>'+errHtml+'</td>'+
+    '<td class="sc-file"><div class="file-name">'+x(fileShort)+'</div></td>'+
+    '<td class="sc-grp"><span class="gbadge '+x(s.group||'')+'">'+x(s.group||'')+'</span></td>'+
+    '<td class="sc-b64" style="text-align:center">'+(s.is_b64?'<span class="b64-badge">b64</span>':'')+'</td>'+
+    '<td class="sc-fetched" style="text-align:right;color:'+(fetchedCount>0?'var(--text)':'var(--dim)')+'">'+
+      (s.status==='fetching'?'<span class="spinner" style="width:10px;height:10px;border-width:1px"></span>':
+       fetchedCount>0?fetchedCount:(protoFilter.size||s.status==='failed'||s.status==='empty'?'0':'—'))+'</td>'+
+    statsHtml;
+  return tr;
+}
+
+function updateSrcRowPingStats(srcIdx) {
+  const row = document.getElementById('sr'+srcIdx); if(!row) return;
+  const st = computeSrcStats(srcIdx);
+  const tds = row.querySelectorAll('td');
+  if (tds.length >= 12) {
+    tds[7].textContent = st.alive>0?st.alive:'—'; tds[7].style.color = st.alive>0?'var(--green)':'var(--dim)';
+    tds[8].textContent = st.dead>0?st.dead:'—';   tds[8].style.color = st.dead>0?'var(--red)':'var(--dim)';
+    tds[9].textContent = st.tested>0?(st.alive/st.tested*100).toFixed(0)+'%':'—'; tds[9].style.color='var(--text)';
+    tds[10].textContent = st.avg>0?st.avg:'—';     tds[10].style.color = st.avg>0?'var(--teal)':'var(--dim)';
+    tds[11].textContent = st.min<99999?st.min:'—'; tds[11].style.color = st.min<99999?'var(--green)':'var(--dim)';
+  }
+}
+
+function updateAllSrcPingStats() { Object.keys(srcs).forEach(i => updateSrcRowPingStats(parseInt(i))); }
+
+function computeSrcStats(srcIdx) {
+  let alive=0,dead=0,tested=0,sum=0,min=99999;
+  for (const e of Object.values(entries)) {
+    if (e.src_idx !== srcIdx) continue;
+    if (protoFilter.size && !protoFilterMatch(e)) continue; // respect the type filter
+    if (e.status==='ok'||e.status==='failed') tested++;
+    if (e.status==='ok'&&e.delay>0) { alive++; sum+=e.delay; if(e.delay<min)min=e.delay; }
+    else if (e.status==='failed') dead++;
+  }
+  return {alive,dead,tested,avg:alive>0?Math.round(sum/alive):0,min};
+}
+
+// srcConfigCount counts a source's loaded configs matching the active type
+// filter (used for the per-source "Fetched" column when a filter is on).
+function srcConfigCount(srcIdx) {
+  let n = 0;
+  for (const e of Object.values(entries)) {
+    if (e.src_idx === srcIdx && protoFilterMatch(e)) n++;
+  }
+  return n;
+}
+
+// refreshSourcePanels re-renders the Stage 1 (and Stage 2) source tables so the
+// per-source counts + stats reflect the current type filter.
+function refreshSourcePanels() {
+  if (typeof srcs === 'object' && srcs) {
+    Object.values(srcs).forEach(s => updateSrcRow(s));
+    updateAllSrcPingStats();
+  }
+  if (typeof updateSp2SrcPanel === 'function') updateSp2SrcPanel();
+}
+
+function updateSrcCounters() {
+  let ok=0,empty=0,fail=0,pend=0;
+  Object.values(srcs).forEach(s => {
+    if(s.status==='ok')ok++;else if(s.status==='empty')empty++;else if(s.status==='failed')fail++;else pend++;
+  });
+  // Use the real number of loaded sources, not totalSrcs
+  // (totalSrcs may be 0 if server_info hasn't arrived yet)
+  const total = Object.values(srcs).length || totalSrcs;
+  document.getElementById('sct-ok').textContent   = ok+' ok';
+  document.getElementById('sct-empty').textContent = empty+' empty';
+  document.getElementById('sct-fail').textContent  = fail+' failed';
+  document.getElementById('sct-pend').textContent  = pend+' pending';
+  document.getElementById('st-src').textContent    = ok+'/'+total;
+}
+
+// ── Ping stats — single source of truth for the header AND the bottom panel ────────
+// Everything is computed from entries[], so the header and stat bar ALWAYS match.
+function updatePingStats() {
+  const list = Object.values(entries);
+  let alive = 0, dead = 0, testing = 0;
+  let sum = 0, min = 99999, delays = [];
+
+  for (const e of list) {
+    if (e.status === 'ok' && e.delay > 0) {
+      alive++;
+      sum += e.delay;
+      delays.push(e.delay);
+      if (e.delay < min) min = e.delay;
+    } else if (e.status === 'failed') {
+      dead++;
+    } else if (e.status === 'testing') {
+      testing++;
+    }
+  }
+
+  const done = alive + dead;
+  delays.sort((a, b) => a - b);
+  const avg = alive > 0 ? Math.round(sum / alive) : 0;
+  const p50 = delays.length > 0 ? delays[Math.floor(delays.length / 2)] : 0;
+  const testable = window._pingTestable || 0;
+
+  // ── Header chips ──────────────────────────────────────────────────────────
+  document.getElementById('st-tot').textContent   = list.length > 0 ? list.length : '—';
+  document.getElementById('st-alive').textContent = alive > 0  ? alive : '—';
+  document.getElementById('st-dead').textContent  = dead  > 0  ? dead  : '—';
+  document.getElementById('st-rate').textContent  = done  > 0  ? (alive / done * 100).toFixed(1) + '%' : '—';
+  document.getElementById('st-avg').textContent   = avg   > 0  ? avg   : '—';
+  document.getElementById('st-p50').textContent   = p50   > 0  ? p50   : '—';
+
+  // ── Bottom stat bar — the same numbers, no discrepancies ────────────────────
+  document.getElementById('psr-alive').textContent = alive;
+  document.getElementById('psr-done').textContent  = done;
+  document.getElementById('psr-rate').textContent  = done > 0 ? (alive / done * 100).toFixed(1) + '%' : '0%';
+  if (testable > 0) {
+    document.getElementById('psr-total').textContent = testable;
+    // Progress bar: done + currently testing (also "in progress")
+    const pct = Math.min(100, (done + testing) / testable * 100);
+    setProg('prog-fill', pct, '');
+  }
+}
+
+// Keep an alias for backward compatibility with existing calls
+function updateGlobalStats() { updatePingStats(); }
+
+// ── Speed stats (Tab 2) ────────────────────────────────────────────────────
+function updateSpeedStats() {
+  const list = Object.values(entries).filter(e => e.status === 'ok');
+  let cand=list.length,tested=0,ok=0,fail=0,best=-1,sum=0,cnt=0,speeds=[];
+  for (const e of list) {
+    const ss = e.speed_status||'';
+    if (ss && ss!=='pending') tested++;
+    if (ss==='ok'&&e.speed_mbps>0) {
+      ok++; if(best<0||e.speed_mbps>best)best=e.speed_mbps; sum+=e.speed_mbps;cnt++;speeds.push(e.speed_mbps);
+    }
+    if (ss==='failed'||ss==='skipped') fail++;
+  }
+  speeds.sort((a,b)=>b-a);
+  const avg  = cnt>0?(sum/cnt).toFixed(2):null;
+  const p50s = speeds.length>0?speeds[Math.floor(speeds.length/2)]:null;
+
+  document.getElementById('sp-cand').textContent  = cand>0?cand:'—';
+  document.getElementById('sp-tested').textContent = tested>0?tested:'—';
+  document.getElementById('sp-ok').textContent    = ok>0?ok:'—';
+  document.getElementById('sp-fail').textContent  = fail>0?fail:'—';
+  document.getElementById('sp-avg').textContent   = avg?avg+' MB/s':'—';
+  document.getElementById('sp-p50').textContent   = p50s?p50s.toFixed(2)+' MB/s':'—';
+  // stat row
+  document.getElementById('ssr-avg').textContent  = avg||'—';
+  document.getElementById('ssr-ok').textContent   = ok;
+}
+
+// ── Source filter (shared between tabs) ────────────────────────────────────
+// Reset a scroll container to the top — used when a filter changes the list so
+// the virtual window starts fresh instead of keeping a now-out-of-range offset.
+function scrollTop0(sel){ const el = document.querySelector(sel); if (el) el.scrollTop = 0; }
+
+function setSrcFilter(idx) {
+  if (filterSrcIdx === idx) { clearSrcFilter(); return; }
+  filterSrcIdx = idx;
+  const s = srcs[idx];
+  const badge = document.getElementById('filter-badge');
+  badge.style.display = '';
+  badge.textContent = '✕ '+(s?s.repo:idx);
+  document.querySelectorAll('#src-tb tr').forEach(r => r.classList.remove('active-filter'));
+  const row = document.getElementById('sr'+idx);
+  if (row) row.classList.add('active-filter');
+  scrollTop0('.tw');
+  rebuildTable();
+}
+function clearSrcFilter() {
+  filterSrcIdx = null;
+  document.getElementById('filter-badge').style.display = 'none';
+  document.querySelectorAll('#src-tb tr').forEach(r => r.classList.remove('active-filter'));
+  scrollTop0('.tw');
+  rebuildTable();
+}
+
+// ── Tab 1: Config table ────────────────────────────────────────────────────
+function onFilter(v) { filterText = v.toLowerCase(); scrollTop0('.tw'); rebuildTable(); }
+function setSort(m) {
+  sortMode = m;
+  // buttons: def(idx), ping, src, net
+  const map = {idx:'def', ping:'ping', src:'src', net:'net'};
+  Object.entries(map).forEach(([mode, id]) => {
+    const el = document.getElementById('sb-'+id);
+    if (el) el.classList.toggle('on', mode===m);
+  });
+  rebuildTable();
+}
+
+// ── Protocol (type) badge + shared multi-select type filter ─────────────────
+const PROTO_SHORT = { vless:'VLESS', vmess:'VMess', trojan:'Trojan', ss:'SS', hysteria2:'HY2', tuic:'TUIC' };
+const TYPE_FILTER_PROTOS = ['vless','vmess','trojan','ss','hysteria2','tuic'];
+let protoFilter = new Set(); // empty = all protocols shown
+
+function protoBadge(proto) {
+  const p = (proto || 'vless').toLowerCase();
+  return '<span class="pb pb-' + p.replace(/[^a-z0-9]/g,'') + '">' + (PROTO_SHORT[p] || p) + '</span>';
+}
+function protoFilterMatch(e) {
+  return protoFilter.size === 0 || protoFilter.has((e.protocol || 'vless').toLowerCase());
+}
+function renderTypeFilters() {
+  ['tf-1','tf-2','tf-4'].forEach(id => {
+    const box = document.getElementById(id);
+    if (!box) return;
+    box.innerHTML = '';
+    TYPE_FILTER_PROTOS.forEach(p => {
+      const b = document.createElement('button');
+      b.className = 'tfchip' + (protoFilter.has(p) ? ' on' : '');
+      b.textContent = PROTO_SHORT[p] || p;
+      b.title = 'Show only ' + (PROTO_SHORT[p] || p) + ' (toggle; none selected = all)';
+      b.onclick = () => toggleProtoFilter(p);
+      box.appendChild(b);
+    });
+  });
+}
+function toggleProtoFilter(p) {
+  if (protoFilter.has(p)) protoFilter.delete(p); else protoFilter.add(p);
+  renderTypeFilters();
+  rebuildTable();
+  rebuildSpeedTable();
+  if (renameLoaded) renderRenameRows();
+  refreshSourcePanels();
+}
+
+function getFilteredList() {
+  let list = Object.values(entries);
+  if (filterSrcIdx !== null) list = list.filter(e => e.src_idx === filterSrcIdx);
+  if (protoFilter.size) list = list.filter(protoFilterMatch);
+  if (filterText) list = list.filter(e =>
+    (e.name||'').toLowerCase().includes(filterText)||(e.host||'').toLowerCase().includes(filterText)||
+    (e.src_repo||'').toLowerCase().includes(filterText)||(e.network||'').toLowerCase().includes(filterText)||
+    (e.security||'').toLowerCase().includes(filterText));
+  return list;
+}
+
+// pingRank orders configs for the Ping sort: alive (0) → still testing (1) →
+// failed (2) → pending/queued (3). Within "alive", faster ping comes first.
+function pingRank(e) {
+  if (e.status === 'ok' && e.delay > 0) return 0;
+  if (e.status === 'testing') return 1;
+  if (e.status === 'failed') return 2;
+  return 3;
+}
+function sortList(list) {
+  if (sortMode==='ping') {
+    list.sort((a,b) => { const ra=pingRank(a),rb=pingRank(b); if(ra!==rb)return ra-rb; if(ra===0)return a.delay-b.delay; return a.index-b.index; });
+  } else if (sortMode==='src') {
+    list.sort((a,b) => { const r=(a.src_repo||'').localeCompare(b.src_repo||''); return r!==0?r:a.index-b.index; });
+  } else if (sortMode==='net') {
+    list.sort((a,b) => { const r=(a.network||'').localeCompare(b.network||''); return r!==0?r:a.index-b.index; });
+  } else {
+    list.sort((a,b) => a.index-b.index);
+  }
+  return list;
+}
+
+
+// ── Virtual scroll (Stage 1) ───────────────────────────────────────────────
+// Renders only the visible window + buffer, so thousands of configs stay smooth.
+// Rows are read live from entries[] by index so off-screen updates aren't stale.
+const VBUFFER = 10;
+let s1Sorted = [];
+let s1RowH = 30;
+let s1Win = { start: 0, end: 0 };
+let s1RowEls = new Map(); // entry.index -> <tr>, so a re-sort reuses (not recreates) rows
+
+// cols MUST equal the table's real column count. A larger colspan (e.g. 99)
+// makes table-layout:fixed think the table has that many columns, so the auto
+// Name column shares space with phantom columns and collapses — the cause of
+// the "no name column / everything shifts left" bug.
+function vspacer(h, cols) {
+  const tr = document.createElement('tr');
+  tr.className = 'vspacer';
+  tr.innerHTML = '<td colspan="'+(cols||1)+'" style="height:'+h+'px;padding:0;border:none;background:transparent"></td>';
+  return tr;
+}
+// Number of <th> in a tbody's table header — used for spacer colspan.
+function tableCols(tb){
+  const t = tb && tb.parentElement;
+  return (t && t.querySelectorAll('thead th').length) || 1;
+}
+
+function rebuildTable() {
+  s1Sorted = sortList(getFilteredList());
+  document.getElementById('prog-txt').textContent =
+    filterText||filterSrcIdx!==null||protoFilter.size ? s1Sorted.length+'/'+Object.keys(entries).length+' shown' : '';
+  s1Win = { start: 0, end: 0 };
+  renderS1Rows();
+}
+
+// renderS1Rows reconciles the visible window: rows already on screen for the
+// same config are REUSED (moved + refreshed in place) rather than destroyed and
+// recreated. That's what keeps the hovered row's :hover from flickering when a
+// live re-sort re-orders the table during a test (mirrors Vair).
+function renderS1Rows() {
+  const tw = document.querySelector('.tw');
+  const tb = document.getElementById('tb');
+  if (!tw || !tb) return;
+  const total = s1Sorted.length;
+  const live = i => { const s = s1Sorted[i]; return entries[s.index] || s; };
+  const cols = tableCols(tb);
+
+  // Spacer scaffold (top + bottom <tr>) positions the visible block.
+  let top = document.getElementById('s1-vtop'), bot = document.getElementById('s1-vbot');
+  if (!top || top.parentNode !== tb || !bot || bot.parentNode !== tb) {
+    tb.innerHTML = ''; s1RowEls.clear();
+    top = vspacer(0, cols); top.id = 's1-vtop';
+    bot = vspacer(0, cols); bot.id = 's1-vbot';
+    tb.appendChild(top); tb.appendChild(bot);
+  }
+
+  let first, last;
+  if (total <= 100) { first = 0; last = total; }
+  else {
+    const viewH = tw.clientHeight;
+    const maxTop = Math.max(0, total * s1RowH - viewH);
+    const st = Math.min(Math.max(0, tw.scrollTop), maxTop);
+    first = Math.max(0, Math.floor(st / s1RowH) - VBUFFER);
+    last  = Math.min(total, Math.ceil((st + viewH) / s1RowH) + VBUFFER);
+  }
+  top.firstChild.style.height = (first * s1RowH) + 'px';
+  bot.firstChild.style.height = (Math.max(0, total - last) * s1RowH) + 'px';
+
+  // Drop rows that left the window.
+  const wanted = new Set();
+  for (let i = first; i < last; i++) wanted.add(live(i).index);
+  s1RowEls.forEach((tr, idx) => { if (!wanted.has(idx)) { tr.remove(); s1RowEls.delete(idx); } });
+
+  // Place rows in order between the spacers, reusing existing nodes.
+  let prev = top;
+  for (let i = first; i < last; i++) {
+    const e = live(i);
+    let tr = s1RowEls.get(e.index);
+    // A re-fetch reuses indices for different configs — rebuild if identity changed.
+    if (tr && tr._raw !== e.raw) { tr.remove(); s1RowEls.delete(e.index); tr = null; }
+    if (!tr) { tr = buildRow(e, i + 1); tr._raw = e.raw; s1RowEls.set(e.index, tr); }
+    else updateRowCells(tr, e, i + 1);
+    if (prev.nextSibling !== tr) prev.after(tr);
+    prev = tr;
+  }
+  s1Win = { start: first, end: last };
+  const fr = tb.querySelector('tr:not(.vspacer)');
+  if (fr) { const h = fr.offsetHeight; if (h > 0 && Math.abs(h - s1RowH) > 2) s1RowH = h; }
+}
+
+// updateRowCells refreshes the mutable cells (position number + ping pill) of an
+// existing Stage-1 row without recreating it.
+function updateRowCells(tr, e, pos) {
+  const ci = tr.querySelector('.ci'); if (ci) ci.textContent = pos;
+  const cp = tr.querySelector('.cping');
+  if (cp) {
+    let pc='pend',pt='—';
+    if(e.status==='testing'){pc='test';pt='pinging…';}
+    else if(e.status==='ok'){const d=e.delay;pc=d<120?'ok-f':d<350?'ok-s':'ok-sl';pt=d+'ms';}
+    else if(e.status==='failed'){pc='fail';pt=e.ping_err||'timeout';}
+    cp.innerHTML = '<span class="pill '+pc+'" title="'+x(pt)+'">'+x(pt)+'</span>';
+  }
+}
+
+function updateRow(e) {
+  const old = document.getElementById('er'+e.index);
+  if (!old) return; // outside the visible window — renders fresh on scroll
+  // Refresh the ping cell in place (never destroy the <tr> — that would drop the
+  // row's :hover and flicker the highlight). The position number stays until the
+  // debounced re-sort runs.
+  updateRowCells(old, e, parseInt(old.cells[0].textContent) || (e.index + 1));
+}
+
+// scheduleResort coalesces re-sort requests during a test. In a sorted view a
+// finished row needs to move; instead of re-sorting on every entry_update we
+// debounce one rebuild ~250 ms later. Rows were already refreshed in place by
+// updateRow, so numbers are fresh immediately — only positions catch up, and the
+// reconciler reuses rows so the hovered highlight doesn't flicker.
+let _resortT1 = null, _resortT2 = null;
+function scheduleResort() {
+  if (sortMode !== 'idx' && !_resortT1) {
+    _resortT1 = setTimeout(() => { _resortT1 = null; rebuildTable(); }, 250);
+  }
+  if (spSortMode !== 'def' && !_resortT2) {
+    _resortT2 = setTimeout(() => { _resortT2 = null; rebuildSpeedTable(); }, 250);
+  }
+}
+
+function buildRow(e, pos) {
+  const tr = document.createElement('tr');
+  tr.id = 'er'+e.index;
+  let pc='pend',pt='—';
+  if(e.status==='testing'){pc='test';pt='pinging…';}
+  else if(e.status==='ok'){const d=e.delay;pc=d<120?'ok-f':d<350?'ok-s':'ok-sl';pt=d+'ms';}
+  else if(e.status==='failed'){pc='fail';pt=e.ping_err||'timeout';}
+  const net=(e.network||'tcp').toLowerCase().replace(/[^a-z]/g,'');
+  const sec=e.security||'none';
+  const c=srcColor(e.src_idx||0);
+  const repoShort=(e.src_repo||'?').split('/').slice(-2).join('/');
+  const srcBadge='<span class="src-badge" title="'+x(e.src_repo||'')+'" style="color:'+c[0]+';background:'+c[1]+';border-color:'+c[2]+'" onclick="setSrcFilter('+e.src_idx+');event.stopPropagation()">'+x(repoShort)+'</span>';
+  tr.innerHTML =
+    '<td class="ci">'+pos+'</td>'+
+    '<td class="cproto" style="text-align:center">'+protoBadge(e.protocol)+'</td>'+
+    '<td class="cname"><div class="nm" title="'+x(e.name||'')+'">'+x(e.name||'')+'</div></td>'+
+    '<td class="chost"><div class="nh">'+x((e.host||'')+(e.port?':'+e.port:''))+'</div></td>'+
+    '<td class="cnet" style="text-align:center"><span class="nb '+net+'">'+x(e.network||'tcp')+'</span></td>'+
+    '<td class="csec" style="text-align:center"><span class="sb '+sec+'" title="'+x(sec)+'">'+x(sec)+'</span></td>'+
+    '<td class="csrc">'+srcBadge+'</td>'+
+    '<td class="cping" style="text-align:center"><span class="pill '+pc+'" title="'+x(pt)+'">'+x(pt)+'</span></td>';
+  return tr;
+}
+
+// ── Tab 2: Speed table ─────────────────────────────────────────────────────
+function onSpFilter(v) { spFilterText = v.toLowerCase(); scrollTop0('#sp-tw'); rebuildSpeedTable(); }
+function setSpSort(m) {
+  spSortMode = m;
+  const ids = ['def','speed','ping1','ping2','src'];
+  ids.forEach(k => {
+    const el = document.getElementById('sp-sb-'+k);
+    if (el) el.classList.toggle('on', k===m);
+  });
+  rebuildSpeedTable();
+}
+
+function getSpeedList() {
+  let list = Object.values(entries).filter(e => e.status === 'ok');
+  if (spFilterSrcIdx !== null) list = list.filter(e => e.src_idx === spFilterSrcIdx);
+  if (protoFilter.size) list = list.filter(protoFilterMatch);
+  if (spFilterText) list = list.filter(e =>
+    (e.name||'').toLowerCase().includes(spFilterText) ||
+    (e.host||'').toLowerCase().includes(spFilterText) ||
+    (e.src_repo||'').toLowerCase().includes(spFilterText));
+  if (spSortMode === 'speed') {
+    // Same as Vair: speed-OK first by speed desc, then the remaining ping-alive
+    // configs by ping asc (failed/skipped/pending mixed in by ping), rest by index.
+    list.sort((a,b) => {
+      const ra=speedRank(a),rb=speedRank(b);
+      if(ra!==rb)return ra-rb;
+      if(ra===0)return b.speed_mbps-a.speed_mbps;
+      if(ra===1)return a.delay-b.delay;
+      return a.index-b.index;
+    });
+  } else if (spSortMode === 'ping1') {
+    list.sort((a,b) => (a.delay||99999)-(b.delay||99999));
+  } else if (spSortMode === 'ping2') {
+    list.sort((a,b) => {
+      const da=a.speed_delay>=0?a.speed_delay:99999, db=b.speed_delay>=0?b.speed_delay:99999;
+      return da-db;
+    });
+  } else if (spSortMode === 'src') {
+    list.sort((a,b) => { const r=(a.src_repo||'').localeCompare(b.src_repo||''); return r!==0?r:a.delay-b.delay; });
+  } else {
+    // def — insertion order (index), then ping
+    list.sort((a,b) => a.index-b.index);
+  }
+  return list;
+}
+
+function speedRank(e) {
+  // Same ranking as Vair: speed-OK on top, then every other ping-alive config,
+  // then the rest. The comparator orders within rank 0 by speed, rank 1 by ping.
+  if (e.speed_status==='ok' && e.speed_mbps>0) return 0;
+  if (e.status==='ok' && e.delay>0) return 1;
+  return 2;
+}
+
+// ── Virtual scroll (Stage 2) ───────────────────────────────────────────────
+let s2Sorted = [];
+let s2RowH = 30;
+let s2Win = { start: 0, end: 0 };
+let s2RowEls = new Map(); // entry.index -> <tr>
+
+function rebuildSpeedTable() {
+  s2Sorted = getSpeedList();
+  s2Win = { start: 0, end: 0 };
+  renderS2Rows();
+}
+
+// renderS2Rows — reconciling renderer (see renderS1Rows): reuses on-screen rows
+// so a live speed/re-ping re-sort doesn't flicker the hovered row's highlight.
+function renderS2Rows() {
+  const tw = document.getElementById('sp-tw');
+  const tb = document.getElementById('sp-tb');
+  if (!tw || !tb) return;
+  const total = s2Sorted.length;
+  const live = i => { const s = s2Sorted[i]; return entries[s.index] || s; };
+  const cols = tableCols(tb);
+
+  let top = document.getElementById('s2-vtop'), bot = document.getElementById('s2-vbot');
+  if (!top || top.parentNode !== tb || !bot || bot.parentNode !== tb) {
+    tb.innerHTML = ''; s2RowEls.clear();
+    top = vspacer(0, cols); top.id = 's2-vtop';
+    bot = vspacer(0, cols); bot.id = 's2-vbot';
+    tb.appendChild(top); tb.appendChild(bot);
+  }
+
+  let first, last;
+  if (total <= 100) { first = 0; last = total; }
+  else {
+    const viewH = tw.clientHeight;
+    const maxTop = Math.max(0, total * s2RowH - viewH);
+    const st = Math.min(Math.max(0, tw.scrollTop), maxTop);
+    first = Math.max(0, Math.floor(st / s2RowH) - VBUFFER);
+    last  = Math.min(total, Math.ceil((st + viewH) / s2RowH) + VBUFFER);
+  }
+  top.firstChild.style.height = (first * s2RowH) + 'px';
+  bot.firstChild.style.height = (Math.max(0, total - last) * s2RowH) + 'px';
+
+  const wanted = new Set();
+  for (let i = first; i < last; i++) wanted.add(live(i).index);
+  s2RowEls.forEach((tr, idx) => { if (!wanted.has(idx)) { tr.remove(); s2RowEls.delete(idx); } });
+
+  let prev = top;
+  for (let i = first; i < last; i++) {
+    const e = live(i);
+    let tr = s2RowEls.get(e.index);
+    if (tr && tr._raw !== e.raw) { tr.remove(); s2RowEls.delete(e.index); tr = null; }
+    if (!tr) { tr = buildSpeedRow(e, i + 1); tr._raw = e.raw; s2RowEls.set(e.index, tr); }
+    else updateS2RowCells(tr, e, i + 1);
+    if (prev.nextSibling !== tr) prev.after(tr);
+    prev = tr;
+  }
+  s2Win = { start: first, end: last };
+  const fr = tb.querySelector('tr:not(.vspacer)');
+  if (fr) { const h = fr.offsetHeight; if (h > 0 && Math.abs(h - s2RowH) > 2) s2RowH = h; }
+}
+
+// updateS2RowCells refreshes the mutable Stage-2 cells (position, re-ping, speed).
+function updateS2RowCells(tr, e, pos) {
+  const ci = tr.querySelector('.ci'); if (ci) ci.textContent = pos;
+  const p2 = tr.querySelector('.csp-ping2'); if (p2) p2.innerHTML = sp2Ping2Html(e);
+  const sp = tr.querySelector('.csp-speed'); if (sp) sp.innerHTML = sp2SpeedHtml(e);
+}
+
+function updateSpeedRow(e) {
+  if (e.status !== 'ok') return;
+  const old = document.getElementById('spr'+e.index);
+  if (!old) return; // outside the visible window — renders fresh on scroll
+  // Refresh in place (never destroy the <tr> — that flickers :hover).
+  updateS2RowCells(old, e, parseInt(old.cells[0].textContent) || (e.index + 1));
+}
+
+function buildSpeedRow(e, pos) {
+  const tr = document.createElement('tr');
+  tr.id = 'spr'+e.index;
+
+  const net=(e.network||'tcp').toLowerCase().replace(/[^a-z]/g,'');
+  const sec=e.security||'none';
+  const c=srcColor(e.src_idx||0);
+  const repoShort=(e.src_repo||'?').split('/').slice(-2).join('/');
+  const srcBadge='<span class="src-badge" title="'+x(e.src_repo||'')+'" style="color:'+c[0]+';background:'+c[1]+';border-color:'+c[2]+'" onclick="setSpSrcFilter('+e.src_idx+');event.stopPropagation()">'+x(repoShort)+'</span>';
+
+  // Stage 1 ping pill
+  const d1=e.delay;
+  const p1c=d1<120?'ok-f':d1<350?'ok-s':'ok-sl';
+  const ping1='<span class="pill '+p1c+'">'+d1+'ms</span>';
+
+  tr.innerHTML =
+    '<td class="ci">'+pos+'</td>'+
+    '<td class="cproto" style="text-align:center">'+protoBadge(e.protocol)+'</td>'+
+    '<td class="cname"><div class="nm" title="'+x(e.name||'')+'">'+x(e.name||'')+'</div></td>'+
+    '<td class="chost"><div class="nh">'+x((e.host||'')+(e.port?':'+e.port:''))+'</div></td>'+
+    '<td class="cnet" style="text-align:center"><span class="nb '+net+'">'+x(e.network||'tcp')+'</span></td>'+
+    '<td class="csec" style="text-align:center"><span class="sb '+sec+'" title="'+x(sec)+'">'+x(sec)+'</span></td>'+
+    '<td class="csrc">'+srcBadge+'</td>'+
+    '<td class="csp-ping1">'+ping1+'</td>'+
+    '<td class="csp-ping2">'+sp2Ping2Html(e)+'</td>'+
+    '<td class="csp-speed">'+sp2SpeedHtml(e)+'</td>';
+  return tr;
+}
+
+// sp2Ping2Html / sp2SpeedHtml build the two frequently-changing Stage-2 cells,
+// shared by buildSpeedRow (full row) and updateSpeedRow (in-place update).
+function sp2Ping2Html(e) {
+  const ss=e.speed_status||'';
+  if(ss==='reping') return '<span class="pill test">pinging…</span>';
+  if((ss==='testing'||ss==='ok'||ss==='failed'||ss==='skipped')&&e.speed_delay>=0){
+    const d2=e.speed_delay, p2c=d2<120?'ok-f':d2<350?'ok-s':'ok-sl';
+    return '<span class="pill '+p2c+'">'+d2+'ms</span>';
+  }
+  // Re-ping itself failed (no delay) — show fail with the reason on hover.
+  if(ss==='failed') return '<span class="pill fail" title="'+x(e.speed_err||'re-ping failed')+'">fail</span>';
+  if(ss==='skipped') return '<span class="pill fail" title="skipped">skip</span>';
+  return '<span class="pill pend">—</span>';
+}
+function sp2SpeedHtml(e) {
+  const ss=e.speed_status||'';
+  if(ss==='reping') return '<span class="spill sp-reping">ping…</span>';
+  if(ss==='testing'){
+    const live=e.speed_live>0?e.speed_live.toFixed(1)+' MB/s':'connecting…';
+    return '<span class="spill sp-test">'+live+'</span>';
+  }
+  if(ss==='ok'&&e.speed_mbps>0){
+    const mb=e.speed_mbps, cls=mb>=10?'sp-ok-fast':'sp-ok';
+    return '<span class="spill '+cls+'">'+mb.toFixed(2)+' MB/s</span>';
+  }
+  // Show the actual error text (truncated, full on hover) instead of just "failed".
+  if(ss==='failed'){ const err=e.speed_err||'failed'; return '<span class="spill sp-fail" title="'+x(err)+'">'+x(err)+'</span>'; }
+  if(ss==='skipped') return '<span class="spill sp-skip" title="'+x(e.speed_err||'skipped')+'">skipped</span>';
+  if(ss==='pending') return '<span class="spill sp-pend">queued</span>';
+  return '<span class="spill sp-none">—</span>';
+}
+
+// ── Actions ────────────────────────────────────────────────────────────────
+function doPingAll()   { fetch('/api/ping/all',   {method:'POST'}).catch(console.error); }
+function doPingStop()  { fetch('/api/ping/stop',  {method:'POST'}).catch(console.error); document.getElementById('btn-ping-stop').disabled=true; }
+function doReload()    { fetch('/api/fetch', {method:'POST'}).then(r => { if (r && !r.ok) r.text().then(t => alert('Reload skipped — ' + t + '.')); }).catch(console.error); }
+function doSpeedAll()  { fetch('/api/speed/all',  {method:'POST'}).catch(console.error); }
+function doSpeedStop() { fetch('/api/speed/stop', {method:'POST'}).catch(console.error); document.getElementById('btn-speed-stop').disabled=true; }
+function doExportPing()  { window.open('/api/export/ping'); }
+function doExportSpeed() { window.open('/api/export/speed'); }
+
+// ── Progress bar helper ────────────────────────────────────────────────────
+function setProg(id, pct, cls) {
+  const f = document.getElementById(id);
+  if (cls === 'indeterminate') { f.className='prog-fill indeterminate'; f.style.width=''; }
+  else { f.className='prog-fill'+(cls?' '+cls:''); f.style.width=pct+'%'; }
+}
+
+// ── Helpers ────────────────────────────────────────────────────────────────
+function x(s){ return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function fmtMs(ms) {
+  if (!ms) return '0s';
+  const s=Math.floor(ms/1000);
+  if(s<60)return s+'s';
+  return Math.floor(s/60)+'m '+(s%60)+'s';
+}
+// ── Stage 2 source filter ──────────────────────────────────────────────────
+// Mirror of setSrcFilter (Stage 1): toggles the source filter for the speed
+// table and re-renders, so clicking a resource filters configs just like Stage 1.
+function setSpSrcFilter(idx) {
+  if (spFilterSrcIdx === idx) { clearSpSrcFilter(); return; }
+  spFilterSrcIdx = idx;
+  const s = srcs[idx];
+  const badge = document.getElementById('sp-filter-badge');
+  badge.style.display = '';
+  badge.textContent = '✕ '+(s?s.repo:idx);
+  document.querySelectorAll('#sp2-src-tb tr').forEach(r => r.classList.remove('active-filter'));
+  const row = document.getElementById('sp2-sr'+idx);
+  if (row) row.classList.add('active-filter');
+  scrollTop0('#sp-tw');
+  rebuildSpeedTable();
+}
+function clearSpSrcFilter() {
+  spFilterSrcIdx = null;
+  document.getElementById('sp-filter-badge').style.display = 'none';
+  document.querySelectorAll('#sp2-src-tb tr').forEach(r => r.classList.remove('active-filter'));
+  scrollTop0('#sp-tw');
+  rebuildSpeedTable();
+}
+
+// ── Stage 2 Sources panel ──────────────────────────────────────────────────
+let sp2SrcOpen = false;
+
+function toggleSp2Src() {
+  sp2SrcOpen = !sp2SrcOpen;
+  document.getElementById('sp2-src-body').classList.toggle('open', sp2SrcOpen);
+  document.getElementById('sp2-src-arrow').classList.toggle('open', sp2SrcOpen);
+}
+
+function computeSp2SrcStats(srcIdx) {
+  let s1alive=0, s2ok=0, s2fail=0, sum=0, best=-1;
+  for (const e of Object.values(entries)) {
+    if (e.src_idx !== srcIdx) continue;
+    if (protoFilter.size && !protoFilterMatch(e)) continue; // respect the type filter
+    if (e.status === 'ok') {
+      s1alive++;
+      const ss = e.speed_status||'';
+      if (ss === 'ok' && e.speed_mbps > 0) {
+        s2ok++; sum += e.speed_mbps;
+        if (best < 0 || e.speed_mbps > best) best = e.speed_mbps;
+      }
+      if (ss === 'failed' || ss === 'skipped') s2fail++;
+    }
+  }
+  return { s1alive, s2ok, s2fail, best, avg: s2ok > 0 ? sum / s2ok : 0 };
+}
+
+function updateSp2SrcPanel() {
+  const tb = document.getElementById('sp2-src-tb');
+  if (!tb) return;
+  tb.innerHTML = '';
+  let totOk=0, totFail=0, totS1=0;
+  const srcList = Object.values(srcs).sort((a,b) => a.index-b.index);
+
+  srcList.forEach(s => {
+    const st = computeSp2SrcStats(s.index);
+    if (st.s1alive === 0) return;
+    totS1 += st.s1alive; totOk += st.s2ok; totFail += st.s2fail;
+
+    const tr = document.createElement('tr');
+    tr.id = 'sp2-sr'+s.index;
+    if (spFilterSrcIdx === s.index) tr.classList.add('active-filter');
+    tr.onclick = () => setSpSrcFilter(s.index);
+
+    const c = srcColor(s.index);
+    const repoShort = s.repo.length > 28 ? s.repo.slice(0,27)+'…' : s.repo;
+    const fileShort = (s.file||'').length > 18 ? (s.file||'').slice(0,17)+'…' : (s.file||'');
+    const rate = st.s1alive > 0 ? (st.s2ok/st.s1alive*100).toFixed(0)+'%' : '—';
+
+    tr.innerHTML =
+      '<td class="sc-idx">'+(s.index+1)+'</td>'+
+      '<td class="sc-st"><span style="color:'+c[0]+'">■</span></td>'+
+      '<td class="sc-repo"><div class="repo-name" title="'+x(s.repo)+'">'+x(repoShort)+'</div></td>'+
+      '<td class="sc-file"><div class="file-name">'+x(fileShort)+'</div></td>'+
+      '<td class="sc-grp"><span class="gbadge '+x(s.group||'')+'">'+x(s.group||'')+'</span></td>'+
+      '<td class="sc-alive" style="text-align:right;color:var(--green)">'+(st.s1alive||'—')+'</td>'+
+      '<td class="sc-alive" style="text-align:right;color:'+(st.s2ok>0?'var(--teal)':'var(--dim)')+'">'+( st.s2ok>0?st.s2ok:'—')+'</td>'+
+      '<td class="sc-dead"  style="text-align:right;color:'+(st.s2fail>0?'var(--red)':'var(--dim)')+'">'+( st.s2fail>0?st.s2fail:'—')+'</td>'+
+      '<td class="sc-rate"  style="text-align:right;color:var(--text)">'+rate+'</td>'+
+      '<td class="sc-avg"   style="text-align:right;color:#f0abfc">'+(st.best>=0?st.best.toFixed(2):'—')+'</td>'+
+      '<td class="sc-min"   style="text-align:right;color:var(--teal)">'+(st.avg>0?st.avg.toFixed(2):'—')+'</td>';
+    tb.appendChild(tr);
+  });
+
+  document.getElementById('sp2-sct-ok').textContent   = totOk  +' speed ok';
+  document.getElementById('sp2-sct-fail').textContent = totFail +' failed';
+  document.getElementById('sp2-sct-s1').textContent   = totS1  +' s1 alive';
+}
+
+// ── Tab 3: Schedule ────────────────────────────────────────────────────────
+let schedLogs      = [];
+let schedParallel  = false;  // false = sequential, true = parallel
+let schedGithub    = false;  // false = no publish
+let schedSaveFile  = false;  // false = no local file save
+let schedRename    = true;   // GeoIP config renaming (default on)
+let protoEnabled   = {};     // protocol name -> enabled (which configs to load/test)
+let allProtocols   = ['vless','vmess','trojan','ss','hysteria2','tuic'];
+let singboxAvailable = false; // whether Hysteria2 / TUIC can be tested
+let schedLoading   = false;  // suppress persistence while populating from settings
+
+function setSchedMode(m, save) {
+  schedParallel = (m === 'par');
+  document.getElementById('sched-mode-seq').classList.toggle('on', !schedParallel);
+  document.getElementById('sched-mode-par').classList.toggle('on',  schedParallel);
+  const desc = document.getElementById('sched-mode-desc');
+  desc.innerHTML = schedParallel
+    ? '<b style="color:var(--text)">Parallel:</b> interval countdown starts at the <em>same time</em> as the test. If test finishes early — waits the remainder. If test takes longer — next run starts immediately.'
+    : '<b style="color:var(--text)">Sequential:</b> interval starts <em>after</em> the test finishes (total cycle = test + interval).';
+  if (save !== false) saveSchedule();
+}
+
+function setGithub(on, save) {
+  schedGithub = on;
+  const btn  = document.getElementById('sched-gh-toggle');
+  const opts = document.getElementById('sched-gh-opts');
+  btn.textContent = on ? 'ON' : 'OFF';
+  btn.className   = on ? 'sched-mode-btn on-green' : 'sched-mode-btn';
+  opts.style.display = on ? 'flex' : 'none';
+  // When publishing is off, grey out the GitHub Publish panel (owner/repo/PAT/
+  // files) but keep it on screen.
+  const card = document.getElementById('gh-publish-card');
+  if (card) card.classList.toggle('panel-disabled', !on);
+  if (on) updateGhPreview();
+  if (save !== false) saveSchedule();
+}
+function toggleGithub() { setGithub(!schedGithub, true); }
+
+function setSaveFile(on, save) {
+  schedSaveFile = on;
+  const btn  = document.getElementById('sched-file-toggle');
+  const opts = document.getElementById('sched-file-opts');
+  btn.textContent = on ? 'ON' : 'OFF';
+  btn.className   = on ? 'sched-mode-btn on-green' : 'sched-mode-btn';
+  opts.style.display = on ? 'flex' : 'none';
+  if (save !== false) saveSchedule();
+}
+function toggleSaveFile() { setSaveFile(!schedSaveFile, true); }
+
+// ── Config renaming (GeoIP) toggle + MaxMind database selection ─────────────
+// Rename is a global setting (affects auto-publish, manual publish and the
+// Rename preview), persisted via the full-settings save, not the schedule save.
+function setRename(on, save) {
+  schedRename = on;
+  const btn  = document.getElementById('sched-rename-toggle');
+  const opts = document.getElementById('sched-rename-opts');
+  if (btn)  { btn.textContent = on ? 'ON' : 'OFF'; btn.className = on ? 'sched-mode-btn on-green' : 'sched-mode-btn'; }
+  if (opts) opts.style.display = on ? 'flex' : 'none';
+  if (save !== false) saveTestingSettings();
+}
+function toggleRename() { setRename(!schedRename, true); }
+
+// refreshGeoStatus updates the two database rows from a settings/geodb payload.
+function refreshGeoStatus(s) {
+  const row = (kind) => {
+    const loaded = s['geo_' + kind + '_loaded'];
+    const path   = (s['geo_' + kind + '_path'] || '').trim();
+    const status = document.getElementById('geo-' + kind + '-status');
+    const clear  = document.getElementById('geo-' + kind + '-clear');
+    if (status) {
+      if (loaded) {
+        const where = path ? (' · ' + path) : ' · from program folder';
+        status.innerHTML = '<span style="color:var(--green)">✓ loaded</span>' +
+          '<span style="color:var(--dim)">' + esc(where) + '</span>';
+      } else {
+        status.innerHTML = '<span style="color:var(--dim)">not selected</span>';
+      }
+    }
+    if (clear) clear.style.display = path ? '' : 'none';
+  };
+  row('country');
+  row('asn');
+}
+
+function uploadGeoDB(kind, ev) {
+  const f = ev.target.files && ev.target.files[0];
+  ev.target.value = ''; // allow re-picking the same file
+  if (!f) return;
+  const status = document.getElementById('geo-' + kind + '-status');
+  if (status) status.innerHTML = '<span style="color:var(--dim)">uploading ' + esc(f.name) + '…</span>';
+  fetch('/api/geodb?kind=' + encodeURIComponent(kind), { method: 'POST', body: f })
+    .then(r => r.json())
+    .then(s => {
+      if (!s.ok) { alert('Could not load database: ' + (s.error || 'unknown error')); }
+      refreshGeoStatus(s);
+    })
+    .catch(err => alert('Upload failed: ' + err));
+}
+
+function clearGeoDB(kind) {
+  fetch('/api/geodb?kind=' + encodeURIComponent(kind) + '&action=clear', { method: 'POST' })
+    .then(r => r.json())
+    .then(refreshGeoStatus)
+    .catch(err => alert('Clear failed: ' + err));
+}
+
+// ── Engines (xray / sing-box) location picker ───────────────────────────────
+function refreshEngineStatus(s) {
+  ['xray','singbox'].forEach(kind => {
+    const eff = (s[kind + '_effective'] || '').trim();
+    const override = (s[kind + '_path'] || '').trim();
+    const found = !!s[kind + '_found'];
+    const st = document.getElementById('engine-' + kind + '-status');
+    const clr = document.getElementById('engine-' + kind + '-clear');
+    if (st) {
+      if (!eff) {
+        st.innerHTML = '<span style="color:var(--dim)">not set</span>';
+      } else {
+        const mark = found ? '<span style="color:var(--green)">✓</span>'
+                           : '<span style="color:var(--red)">✕ not found</span>';
+        const auto = override ? '' : ' <span style="color:var(--dim)">(auto)</span>';
+        st.innerHTML = mark + ' <span style="color:var(--dim)">' + esc(eff) + '</span>' + auto;
+      }
+    }
+    if (clr) clr.style.display = override ? '' : 'none';
+  });
+}
+
+function pickEngine(kind) {
+  const label = kind === 'xray' ? 'xray' : 'sing-box';
+  fetch('/api/pick-file?filter=exe&title=' + encodeURIComponent('Select ' + label + ' executable'), { method: 'POST' })
+    .then(r => r.json())
+    .then(res => {
+      if (!res.ok) { alert('Could not open file dialog: ' + (res.error || '')); return; }
+      const p = (res.paths || [])[0];
+      if (!p) return;
+      return fetch('/api/engine?kind=' + kind, { method: 'POST', body: p })
+        .then(r => r.json())
+        .then(st => {
+          if (!st.ok) alert('Could not set engine: ' + (st.error || ''));
+          refreshEngineStatus(st);
+          singboxAvailable = !!st.singbox_available; renderProtocols();
+        });
+    })
+    .catch(err => alert('File dialog failed: ' + err));
+}
+
+function clearEngine(kind) {
+  fetch('/api/engine?kind=' + kind + '&action=clear', { method: 'POST' })
+    .then(r => r.json())
+    .then(st => {
+      refreshEngineStatus(st);
+      singboxAvailable = !!st.singbox_available; renderProtocols();
+    })
+    .catch(err => alert('Reset failed: ' + err));
+}
+
+// ── Protocols to load & test (multi-select) ─────────────────────────────────
+const PROTO_LABELS = { vless:'VLESS', vmess:'VMess', trojan:'Trojan', ss:'Shadowsocks', hysteria2:'Hysteria2', tuic:'TUIC' };
+// Protocols that require the sing-box engine (disabled when it isn't available).
+const PROTO_NEEDS_SINGBOX = { hysteria2:true, tuic:true };
+
+function renderProtocols() {
+  const box = document.getElementById('sched-protocols');
+  if (!box) return;
+  box.innerHTML = '';
+  allProtocols.forEach(p => {
+    const needsSb = !!PROTO_NEEDS_SINGBOX[p];
+    const usable  = !needsSb || singboxAvailable;
+    const on = !!protoEnabled[p] && usable;
+    const b = document.createElement('button');
+    b.className = 'sched-mode-btn' + (on ? ' on' : '');
+    b.textContent = PROTO_LABELS[p] || p;
+    if (!usable) {
+      b.disabled = true;
+      b.style.opacity = '.4';
+      b.style.cursor = 'not-allowed';
+      b.title = 'Needs sing-box — start with: vair-collector.exe xray.exe sing-box.exe';
+    } else {
+      b.onclick = () => toggleProtocol(p);
+    }
+    box.appendChild(b);
+  });
+  const note = document.getElementById('sched-proto-note');
+  if (note) {
+    note.textContent = singboxAvailable
+      ? 'Only the selected protocols are fetched and tested.'
+      : 'Hysteria2 / TUIC need sing-box (start with: vair-collector.exe xray.exe sing-box.exe).';
+  }
+}
+
+function protoUsable(p) { return !PROTO_NEEDS_SINGBOX[p] || singboxAvailable; }
+
+function toggleProtocol(p) {
+  if (!protoUsable(p)) return;
+  // Keep at least one USABLE protocol enabled (so a run always has something to
+  // load) — protocols needing sing-box don't count when it isn't available.
+  const usableEnabled = allProtocols.filter(x => protoEnabled[x] && protoUsable(x));
+  if (protoEnabled[p] && usableEnabled.length <= 1) return;
+  protoEnabled[p] = !protoEnabled[p];
+  renderProtocols();
+  saveTestingSettings();
+}
+
+// ── Publish targets (protocol → file) for GitHub and local files ────────────
+let ghTargets   = [];  // [{file, protocols:[]}] — GitHub repo files
+let fileTargets = [];  // [{file, protocols:[]}] — local files
+
+// A target with no protocols means "all". targetProtoOn reflects that visually.
+function targetProtoOn(t, p) {
+  return (!t.protocols || !t.protocols.length) ? true : t.protocols.includes(p);
+}
+function toggleTargetProto(t, p) {
+  let set = (!t.protocols || !t.protocols.length) ? allProtocols.slice() : t.protocols.slice();
+  if (set.includes(p)) {
+    if (set.length <= 1) return;            // keep at least one
+    set = set.filter(x => x !== p);
+  } else {
+    set.push(p);
+  }
+  // All selected normalises back to [] (= all).
+  t.protocols = (set.length >= allProtocols.length) ? [] : set;
+}
+
+function renderTargets(containerId, targets, save) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.innerHTML = '';
+  targets.forEach((t, idx) => {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;flex-direction:column;gap:5px;padding:6px 8px;background:var(--bg2);border:1px solid var(--border);border-radius:3px';
+    const top = document.createElement('div');
+    top.style.cssText = 'display:flex;gap:6px;align-items:center';
+    const inp = document.createElement('input');
+    inp.className = 'sched-in'; inp.type = 'text'; inp.value = t.file || '';
+    inp.placeholder = 'file name (e.g. vless_alive.txt or full path)';
+    inp.style.cssText = 'flex:1;min-width:0;text-align:left';
+    inp.autocomplete = 'off'; inp.spellcheck = false;
+    inp.onchange = () => { t.file = inp.value.trim(); save(); };
+    top.appendChild(inp);
+    const del = document.createElement('button');
+    del.className = 'btn ghost'; del.textContent = '✕'; del.title = 'Remove file';
+    del.style.cssText = 'flex-shrink:0;padding:2px 8px';
+    del.onclick = () => { targets.splice(idx, 1); renderTargets(containerId, targets, save); save(); };
+    top.appendChild(del);
+    row.appendChild(top);
+    const chips = document.createElement('div');
+    chips.style.cssText = 'display:flex;gap:4px;flex-wrap:wrap';
+    allProtocols.forEach(p => {
+      const b = document.createElement('button');
+      b.className = 'sched-mode-btn' + (targetProtoOn(t, p) ? ' on' : '');
+      b.style.cssText = 'padding:1px 7px;font-size:8px';
+      b.textContent = PROTO_LABELS[p] || p;
+      b.onclick = () => { toggleTargetProto(t, p); renderTargets(containerId, targets, save); save(); };
+      chips.appendChild(b);
+    });
+    row.appendChild(chips);
+    const hint = document.createElement('div');
+    hint.style.cssText = 'font-size:8px;color:var(--dim)';
+    hint.textContent = (!t.protocols || !t.protocols.length)
+      ? 'all protocols' : t.protocols.map(p => PROTO_LABELS[p] || p).join(', ');
+    row.appendChild(hint);
+    box.appendChild(row);
+  });
+}
+
+function renderGhTargets()   { renderTargets('gh-targets', ghTargets, saveTestingSettings); }
+function renderFileTargets() { renderTargets('file-targets', fileTargets, saveSchedule); }
+function addGhTarget()   { ghTargets.push({ file: '', protocols: [] });   renderGhTargets(); }
+function addFileTarget() { fileTargets.push({ file: '', protocols: [] }); renderFileTargets(); }
+function targetsForSave(targets) {
+  return targets.filter(t => (t.file || '').trim())
+                .map(t => ({ file: t.file.trim(), protocols: (t.protocols || []).slice() }));
+}
+
+// Schedule settings are persisted (so they survive a page reload) via a
+// dedicated endpoint, separate from the testing/github settings save.
+function currentSchedConfig() {
+  return {
+    interval_min:   parseInt(document.getElementById('sched-interval').value) || 120,
+    delay_min:      parseInt(document.getElementById('sched-delay').value) || 0,
+    parallel_timer: schedParallel,
+    publish_github: schedGithub,
+    min_speed_mbps: parseFloat(document.getElementById('sched-min-speed').value) || 0,
+    save_file:      schedSaveFile,
+    file_targets:   targetsForSave(fileTargets),
+    file_min_speed_mbps: parseFloat(document.getElementById('sched-file-min-speed').value) || 0,
+  };
+}
+function saveSchedule() {
+  if (schedLoading) return;
+  fetch('/api/schedule/save', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(currentSchedConfig())}).catch(console.error);
+}
+
+function toggleGhPatVisible(btn) {
+  const el = document.getElementById('set-gh-pat');
+  if (!el) return;
+  const show = el.type === 'password';
+  el.type = show ? 'text' : 'password';
+  btn.classList.toggle('amber', show);
+}
+
+function updateGhPreview() {
+  const minSpeed = parseFloat(document.getElementById('sched-min-speed').value) || 0;
+  const preview  = document.getElementById('sched-gh-preview');
+  if (!preview) return;
+  if (minSpeed <= 0) {
+    // Count PingOK
+    const n = Object.values(entries).filter(e => e.status === 'ok').length;
+    preview.textContent = n > 0 ? '→ Would publish: ' + n + ' configs (all Ping OK)' : '→ No Ping OK configs yet';
+  } else {
+    const n = Object.values(entries).filter(e =>
+      e.speed_status === 'ok' && e.speed_mbps >= minSpeed
+    ).length;
+    preview.textContent = '→ Would publish: ' + n + ' configs with speed ≥ ' + minSpeed.toFixed(1) + ' MB/s';
+  }
+}
+
+function doSchedStart() {
+  fetch('/api/schedule/start', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(currentSchedConfig())
+  }).catch(console.error);
+  document.getElementById('btn-sched-start').disabled = true;
+  document.getElementById('btn-sched-stop').disabled  = false;
+  document.getElementById('sched-status-card').style.display = '';
+  setSchedDot('running');
+}
+
+function doSchedStop() {
+  fetch('/api/schedule/stop', {method:'POST'}).catch(console.error);
+  document.getElementById('btn-sched-stop').disabled = true;
+}
+
+function setSchedDot(state) {
+  const dot = document.getElementById('sched-dot');
+  if (dot) { dot.className = 'sched-dot '+state; }
+}
+
+function onSchedRunning(running) {
+  if (running) {
+    document.getElementById('btn-sched-start').disabled = true;
+    document.getElementById('btn-sched-stop').disabled  = false;
+    document.getElementById('sched-status-card').style.display = '';
+    setSchedDot('running');
+  }
+}
+
+function onSchedRunStart(p) {
+  document.getElementById('sched-run-num').textContent = 'Run #'+p.run+' · started '+p.started_at;
+  document.getElementById('sched-next-txt').textContent = '';
+  setSchedDot('running');
+  document.getElementById('tab3-cnt').style.display = '';
+  document.getElementById('tab3-cnt').textContent = schedLogs.length || '…';
+}
+
+const PHASE_LABELS = {
+  fetch: '↓ Fetching sources…',
+  ping:  '⚡ Running Ping…',
+  speed: '▶ Running Speed Test…',
+  github:'📤 Publishing to GitHub…',
+  parallel_settling: '⏳ Waiting for interval…',
+};
+function onSchedPhase(p) {
+  const txt = PHASE_LABELS[p.phase] || p.phase;
+  document.getElementById('sched-phase-txt').textContent = 'Run #'+p.run+' · '+txt;
+}
+
+function onSchedCountdown(p) {
+  const rem = p.remaining_sec || 0;
+  const m = Math.floor(rem/60), s = rem%60;
+  const timeStr = m > 0 ? m+'m '+s+'s' : s+'s';
+  const isParallel = p.phase === 'parallel_wait';
+  if (p.phase === 'wait' || isParallel) {
+    const modeStr = isParallel ? '(parallel — started with test)' : '(sequential — started after test)';
+    document.getElementById('sched-next-txt').textContent =
+      'Next run in '+timeStr+' '+modeStr;
+    if (!isParallel) {
+      document.getElementById('sched-phase-txt').textContent = '⏳ Waiting…';
+      setSchedDot('running');
+    }
+  } else if (p.phase === 'delay') {
+    document.getElementById('sched-phase-txt').textContent = '⏳ Starting in '+timeStr+'…';
+    document.getElementById('sched-next-txt').textContent = '';
+  }
+}
+
+function onSchedRunDone(p) {
+  schedLogs.unshift(p);
+  document.getElementById('tab3-cnt').textContent = schedLogs.length;
+  if (currentTab === 3) renderSchedLogs();
+}
+
+function onSchedStopped() {
+  document.getElementById('btn-sched-start').disabled = false;
+  document.getElementById('btn-sched-stop').disabled  = true;
+  document.getElementById('sched-phase-txt').textContent = '⏹ Stopped';
+  document.getElementById('sched-next-txt').textContent  = '';
+  setSchedDot('idle');
+}
+
+function onSchedLogsInit(logs) {
+  schedLogs = [...logs].reverse();
+  document.getElementById('tab3-cnt').style.display = schedLogs.length > 0 ? '' : 'none';
+  document.getElementById('tab3-cnt').textContent   = schedLogs.length;
+  if (currentTab === 3) renderSchedLogs();
+}
+
+// ── Saved result snapshots ──────────────────────────────────────────────────
+// snapshotList tracks which run snapshots still exist (last N) so the Run
+// History "View" buttons know what's available. View opens a read-only tab.
+let snapshotList = [];
+function onSnapshots(list) {
+  snapshotList = Array.isArray(list) ? list : [];
+  if (currentTab === 3) renderSchedLogs();
+}
+function openSnapshot(id) { window.open('/?snapshot=' + id, '_blank'); }
+
+function renderSchedLogs() {
+  const container = document.getElementById('sched-log-list');
+  const hint      = document.getElementById('sched-empty-hint');
+  const countEl   = document.getElementById('sched-run-count');
+  if (!container) return;
+  countEl.textContent = schedLogs.length + (schedLogs.length === 1 ? ' run' : ' runs');
+  if (schedLogs.length === 0) {
+    hint.style.display = 'flex';
+    container.querySelectorAll('.slog-card').forEach(el => el.remove());
+    return;
+  }
+  hint.style.display = 'none';
+  container.querySelectorAll('.slog-card').forEach(el => el.remove());
+
+  schedLogs.forEach(log => {
+    const card = document.createElement('div');
+    card.className = 'slog-card';
+    const p1rate = log.p1_total > 0 ? (log.p1_alive/log.p1_total*100).toFixed(1)+'%' : '—';
+    const p2rate = log.p2_cand  > 0 ? (log.p2_ok/log.p2_cand*100).toFixed(1)+'%' : '—';
+    let ghHtml = '';
+    if (log.github_published > 0) {
+      const filterStr = log.github_min_speed > 0
+        ? ' (≥ '+log.github_min_speed.toFixed(1)+' MB/s)'
+        : ' (all Ping OK)';
+      ghHtml = '<div class="slog-stat"><span class="slog-k">GitHub</span><span class="slog-v" style="color:var(--green)">✓ '+log.github_published+' configs'+filterStr+'</span></div>';
+    } else if (log.github_err) {
+      ghHtml = '<div class="slog-stat"><span class="slog-k">GitHub</span><span class="slog-v r">✗ '+x(log.github_err.slice(0,80))+'</span></div>';
+    }
+    const snapAvail = log.snapshot_id && snapshotList.some(s => s.id === log.snapshot_id);
+    const viewBtn = snapAvail
+      ? '<button class="btn ghost" style="padding:2px 8px;margin-left:auto" onclick="openSnapshot('+log.snapshot_id+')" title="Open this run’s full results in a new tab">👁 View</button>'
+      : '';
+    card.innerHTML =
+      '<div class="slog-hdr">'+
+        '<span class="slog-run">Run #'+log.run+'</span>'+
+        '<span class="slog-time">'+fmtTs(log.started_at)+'</span>'+
+        '<span class="slog-elapsed">'+fmtMs(log.elapsed_ms)+'</span>'+
+        viewBtn+
+      '</div>'+
+      '<div class="slog-grid">'+
+        '<div class="slog-section">'+
+          '<div class="slog-section-title">Stage 1 · Ping</div>'+
+          '<div class="slog-stat"><span class="slog-k">tested</span><span class="slog-v">'+log.p1_total+'</span></div>'+
+          '<div class="slog-stat"><span class="slog-k">alive</span><span class="slog-v g">'+log.p1_alive+'</span></div>'+
+          '<div class="slog-stat"><span class="slog-k">failed</span><span class="slog-v r">'+log.p1_failed+'</span></div>'+
+          '<div class="slog-stat"><span class="slog-k">rate</span><span class="slog-v a">'+p1rate+'</span></div>'+
+          '<div class="slog-stat"><span class="slog-k">avg ms</span><span class="slog-v t">'+(log.p1_avg_ms||'—')+'</span></div>'+
+          '<div class="slog-stat"><span class="slog-k">best ms</span><span class="slog-v g">'+(log.p1_best_ms>=0?log.p1_best_ms:'—')+'</span></div>'+
+        '</div>'+
+        '<div class="slog-section">'+
+          '<div class="slog-section-title">Stage 2 · Speed</div>'+
+          '<div class="slog-stat"><span class="slog-k">candidates</span><span class="slog-v">'+log.p2_cand+'</span></div>'+
+          '<div class="slog-stat"><span class="slog-k">ok</span><span class="slog-v g">'+log.p2_ok+'</span></div>'+
+          '<div class="slog-stat"><span class="slog-k">failed</span><span class="slog-v r">'+log.p2_failed+'</span></div>'+
+          '<div class="slog-stat"><span class="slog-k">rate</span><span class="slog-v a">'+p2rate+'</span></div>'+
+          '<div class="slog-stat"><span class="slog-k">best</span><span class="slog-v" style="color:#f0abfc">'+(log.p2_best_mbps>0?log.p2_best_mbps.toFixed(2)+' MB/s':'—')+'</span></div>'+
+          '<div class="slog-stat"><span class="slog-k">avg</span><span class="slog-v t">'+(log.p2_avg_mbps>0?log.p2_avg_mbps.toFixed(2)+' MB/s':'—')+'</span></div>'+
+          ghHtml+
+        '</div>'+
+      '</div>';
+    container.appendChild(card);
+  });
+}
+
+function fmtTs(ts) {
+  if (!ts) return '—';
+  try {
+    const d = new Date(ts);
+    return d.toLocaleDateString('ru-RU')+' '+d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  } catch(e) { return String(ts).slice(0,19).replace('T',' '); }
+}
+
+// ── Tab 4: Rename Preview ──────────────────────────────────────────────────
+let renameLoaded = false;
+let renameItems = [];       // last fetched preview items (for client-side type filter)
+let renameMinSpeed = 0;
+function loadRenamePreview() {
+  const cnt = document.getElementById('ren-count');
+  cnt.textContent = 'Loading…';
+
+  // Preview the configs that would be SAVED TO FILE: use the "Minimum speed to
+  // save" threshold (sched-file-min-speed), falling back to the GitHub speed.
+  const fileEl = document.getElementById('sched-file-min-speed');
+  const ghEl   = document.getElementById('sched-min-speed');
+  const el = (fileEl && fileEl.value !== '') ? fileEl : ghEl;
+  renameMinSpeed = el ? (parseFloat(el.value) || 0) : 0;
+  const url = SNAPSHOT_ID
+    ? '/api/snapshot/rename-preview?id=' + SNAPSHOT_ID + '&min_speed=' + renameMinSpeed
+    : '/api/rename-preview?min_speed=' + renameMinSpeed;
+
+  fetch(url)
+    .then(r => r.json())
+    .then(items => {
+      renameItems = Array.isArray(items) ? items : [];
+      renameLoaded = true;
+      renderRenameRows();
+    })
+    .catch(e => { document.getElementById('ren-count').textContent = 'Error: ' + e; });
+}
+
+// renderRenameRows rebuilds the Rename table from renameItems, applying the
+// shared protocol (type) filter.
+function renderRenameRows() {
+  const tb = document.getElementById('ren-tb');
+  const cnt = document.getElementById('ren-count');
+  const tab4cnt = document.getElementById('tab4-cnt');
+  tb.innerHTML = '';
+  const items = renameItems.filter(protoFilterMatch);
+  if (renameItems.length === 0) {
+    cnt.textContent = renameMinSpeed > 0
+      ? 'No configs with speed ≥ ' + renameMinSpeed.toFixed(1) + ' MB/s (run speed test first)'
+      : 'No alive configs yet (run ping first)';
+    tab4cnt.textContent = '0';
+    return;
+  }
+  items.forEach((it, i) => {
+    const tr = document.createElement('tr');
+    const changed = it.orig_name !== it.new_name;
+    const nameStyle = changed ? 'color:var(--green)' : 'color:var(--dim)';
+    tr.innerHTML =
+      '<td style="color:var(--dim);font-size:10px">' + (i+1) + '</td>' +
+      '<td class="cproto" style="text-align:center">' + protoBadge(it.protocol) + '</td>' +
+      '<td style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(it.orig_name) + '</td>' +
+      '<td style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;' + nameStyle + '">' + esc(it.new_name) + '</td>' +
+      '<td style="font-size:10px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(it.host) + '</td>' +
+      '<td style="font-size:10px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + (it.exit_ip ? esc(it.exit_ip) : '—') + '</td>';
+    tb.appendChild(tr);
+  });
+  const filterNote = renameMinSpeed > 0 ? ' (speed ≥ ' + renameMinSpeed.toFixed(1) + ' MB/s)' : ' (all ping OK)';
+  const shown = items.length, total = renameItems.length;
+  cnt.textContent = (shown === total ? total + ' configs' : shown + '/' + total + ' shown') + filterNote;
+  tab4cnt.textContent = String(total);
+}
+function esc(s) {
+  if (!s) return '';
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+// ── Auto Run: testing settings + config sources ─────────────────────────────
+let sourcesList = [];
+
+function loadSettingsUI() {
+  fetch('/api/settings').then(r => r.json()).then(s => {
+    const set = (id,v) => { const el = document.getElementById(id); if (el && v !== undefined && v !== null) el.value = v; };
+    set('set-ping-conc',      s.ping_concurrency);
+    set('set-speed-conc',     s.speed_concurrency);
+    set('set-warmup-timeout', s.warmup_timeout_ms);
+    set('set-ping-timeout',   s.ping_timeout_ms);
+    set('set-speed-duration', s.speed_duration_sec);
+    set('set-ping-url',       s.ping_test_url);
+    set('set-speed-url',      s.speed_test_url);
+    set('set-speed-fallback', s.speed_test_url_fallback);
+    set('set-gh-owner',       s.github_owner);
+    set('set-gh-repo',        s.github_repo);
+    set('set-gh-pat',         s.github_pat);
+    set('set-snapshot-keep',  s.snapshot_keep);
+    // GitHub publish targets (protocol → file). Backend always returns ≥1.
+    ghTargets = Array.isArray(s.github_targets) && s.github_targets.length
+      ? s.github_targets.map(t => ({ file: t.file || '', protocols: Array.isArray(t.protocols) ? t.protocols : [] }))
+      : [{ file: 'alive.txt', protocols: [] }];
+    renderGhTargets();
+    updateGhDest();
+    // Restore the Auto Run schedule settings (persisted across reloads).
+    const sc = s.schedule || {};
+    schedLoading = true;
+    if (sc.interval_min)   set('sched-interval',  sc.interval_min);
+    if (sc.delay_min != null)      set('sched-delay',     sc.delay_min);
+    if (sc.min_speed_mbps != null) set('sched-min-speed', sc.min_speed_mbps);
+    // File save speed: independent; falls back to the GitHub speed when unset.
+    set('sched-file-min-speed', sc.file_min_speed_mbps != null ? sc.file_min_speed_mbps : (sc.min_speed_mbps != null ? sc.min_speed_mbps : 5));
+    // Local file targets (protocol → file), migrating a legacy single path.
+    fileTargets = Array.isArray(sc.file_targets) && sc.file_targets.length
+      ? sc.file_targets.map(t => ({ file: t.file || '', protocols: Array.isArray(t.protocols) ? t.protocols : [] }))
+      : (sc.save_file_path ? [{ file: sc.save_file_path, protocols: [] }] : []);
+    renderFileTargets();
+    setSchedMode(sc.parallel_timer ? 'par' : 'seq', false);
+    setGithub(!!sc.publish_github, false);
+    setSaveFile(!!sc.save_file, false);
+    setRename(s.rename_enabled !== false, false); // default on when unset
+    refreshGeoStatus(s);
+    refreshEngineStatus(s);
+    // Protocols to load & test (multi-select).
+    if (Array.isArray(s.all_protocols) && s.all_protocols.length) allProtocols = s.all_protocols;
+    singboxAvailable = !!s.singbox_available;
+    protoEnabled = {};
+    (Array.isArray(s.enabled_protocols) ? s.enabled_protocols : allProtocols).forEach(p => { protoEnabled[p] = true; });
+    renderProtocols();
+    schedLoading = false;
+    sourcesList = Array.isArray(s.sources) ? s.sources : [];
+    renderSources();
+  }).catch(console.error);
+}
+
+function saveTestingSettings() {
+  const num = id => { const v = parseInt(document.getElementById(id).value,10); return isNaN(v)?0:v; };
+  const str = id => document.getElementById(id).value.trim();
+  fetch('/api/settings', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({
+      ping_concurrency:        num('set-ping-conc'),
+      speed_concurrency:       num('set-speed-conc'),
+      warmup_timeout_ms:       num('set-warmup-timeout'),
+      ping_timeout_ms:         num('set-ping-timeout'),
+      speed_duration_sec:      num('set-speed-duration'),
+      ping_test_url:           str('set-ping-url'),
+      speed_test_url:          str('set-speed-url'),
+      speed_test_url_fallback: str('set-speed-fallback'),
+      github_owner:            str('set-gh-owner'),
+      github_repo:             str('set-gh-repo'),
+      github_pat:              str('set-gh-pat'),
+      snapshot_keep:           num('set-snapshot-keep'),
+      rename_enabled:          schedRename,
+      enabled_protocols:       allProtocols.filter(p => protoEnabled[p]),
+      github_targets:          targetsForSave(ghTargets),
+    })
+  }).catch(console.error);
+  updateGhDest();
+}
+
+// Reflect the configured GitHub destination in the schedule publish hint.
+function updateGhDest() {
+  const el = document.getElementById('sched-gh-dest');
+  if (!el) return;
+  const o = (document.getElementById('set-gh-owner').value || '').trim();
+  const r = (document.getElementById('set-gh-repo').value || '').trim();
+  const files = targetsForSave(ghTargets).map(t => t.file);
+  const filesTxt = files.length ? files.join(', ') : 'alive.txt';
+  el.textContent = (o && r) ? ('→ github.com/' + o + '/' + r + ' · ' + filesTxt)
+                            : '→ configure destination in the GitHub Publish panel';
+}
+
+// ── Settings export / import ────────────────────────────────────────────────
+function exportSettings() {
+  fetch('/api/export').then(r => {
+    if (!r.ok) throw new Error('export failed: ' + r.status);
+    return r.text();
+  }).then(text => {
+    const pad = n => (n < 10 ? '0' : '') + n;
+    const d = new Date();
+    const stamp = d.getFullYear() + pad(d.getMonth()+1) + pad(d.getDate()) + '_' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+    const blob = new Blob([text], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'vair-collector-settings_' + stamp + '.json';
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 0);
+  }).catch(err => alert('Export failed: ' + err));
+}
+
+function importSettings() {
+  const inp = document.getElementById('import-file');
+  if (!inp) return;
+  inp.value = ''; // allow re-picking the same file
+  inp.click();
+}
+
+function openSettingsFolder() {
+  fetch('/api/open-folder', {method:'POST'}).then(r => {
+    if (!r.ok) r.text().then(t => alert('Could not open folder: ' + t));
+  }).catch(err => alert('Could not open folder: ' + err));
+}
+
+function handleImportFile(ev) {
+  const f = ev.target.files && ev.target.files[0];
+  if (!f) return;
+  if (!confirm('Replace ALL current settings (sources, GitHub config, timings) with the imported file?')) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    fetch('/api/import', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: reader.result
+    }).then(r => {
+      if (!r.ok) { r.text().then(t => alert('Import failed: ' + t)); return; }
+      location.reload();
+    }).catch(err => alert('Import failed: ' + err));
+  };
+  reader.onerror = () => alert('Could not read file');
+  reader.readAsText(f);
+}
+
+// srcGroupFilter: null = all, '__none' = ungrouped, otherwise a group name.
+let srcGroupFilter = null;
+
+// renderSourceGroups builds the group tabs (All + each group) used to filter the
+// source list. Counts are per group; the tabs double as group navigation.
+function renderSourceGroups() {
+  const box = document.getElementById('src-group-tabs');
+  if (!box) return;
+  // Only manually-added sources use the group tabs; file-imported ones are in the
+  // Imported files section.
+  const manual = sourcesList.filter(s => !(s.file||'').trim());
+  const groups = [];
+  manual.forEach(s => { const g=(s.group||'').trim(); if (g && !groups.includes(g)) groups.push(g); });
+  const ungrouped = manual.filter(s => !(s.group||'').trim()).length;
+  const tabs = [{key:null, label:'All ('+manual.length+')'}];
+  groups.forEach(g => tabs.push({key:g, label:g+' ('+manual.filter(s => (s.group||'').trim()===g).length+')'}));
+  if (ungrouped > 0) tabs.push({key:'__none', label:'— ('+ungrouped+')'});
+  // If the active filter no longer exists (e.g. last source of a group removed), reset.
+  if (srcGroupFilter !== null && srcGroupFilter !== '__none' && !groups.includes(srcGroupFilter)) srcGroupFilter = null;
+  box.innerHTML = '';
+  tabs.forEach(t => {
+    const b = document.createElement('button');
+    b.className = 'src-gtab' + (srcGroupFilter === t.key ? ' on' : '');
+    b.textContent = t.label;
+    b.onclick = () => { srcGroupFilter = t.key; srcSelected.clear(); srcSelAnchor = null; renderSources(); };
+    box.appendChild(b);
+  });
+}
+
+let srcDragIdx = null;         // real index of the row being dragged
+let srcEditIdx = null;         // real index of the row in inline-edit mode
+let srcSelected = new Set();   // selected real indices (Vair-style selection)
+let srcSelAnchor = null;       // anchor real index for Shift-range select
+
+// srcVisibleIndices returns the real indices visible under the group filter,
+// in display order — used for Shift-range and Select all.
+function srcVisibleIndices() {
+  const out = [];
+  sourcesList.forEach((s,k) => {
+    if ((s.file||'').trim()) return; // file-imported sources aren't in the main list
+    const grp = (s.group || '').trim();
+    if (srcGroupFilter === '__none') { if (grp) return; }
+    else if (srcGroupFilter !== null && grp !== srcGroupFilter) return;
+    out.push(k);
+  });
+  return out;
+}
+
+// srcRowSelect mirrors Vair's toggleRowSelect: plain click selects one (click
+// again to deselect), Ctrl toggles, Shift selects the visible range.
+function srcRowSelect(i, e) {
+  if (e && e.shiftKey && srcSelAnchor !== null) {
+    const vis = srcVisibleIndices();
+    const a = vis.indexOf(srcSelAnchor), b = vis.indexOf(i);
+    if (a >= 0 && b >= 0) {
+      const lo = Math.min(a,b), hi = Math.max(a,b);
+      for (let k = lo; k <= hi; k++) srcSelected.add(vis[k]);
+      renderSources();
+      return;
+    }
+  }
+  if (e && e.ctrlKey) {
+    if (srcSelected.has(i)) srcSelected.delete(i);
+    else { srcSelected.add(i); srcSelAnchor = i; }
+  } else {
+    if (srcSelected.has(i) && srcSelected.size === 1) { srcSelected.clear(); srcSelAnchor = null; }
+    else { srcSelected.clear(); srcSelected.add(i); srcSelAnchor = i; }
+  }
+  renderSources();
+}
+
+function renderSources() {
+  renderSourceGroups();
+  renderSourceFiles();
+  const box = document.getElementById('src-list');
+  if (!box) return;
+  box.innerHTML = '';
+  let active = 0, shown = 0;
+  sourcesList.forEach((s,i) => {
+    // File-imported sources are shown separately (Imported files section above),
+    // not in this manual list.
+    if ((s.file || '').trim()) return;
+    const off = !!s.disabled;
+    if (!off) active++;
+    const grp = (s.group || '').trim();
+    // Group filter — keep the real index i for all row actions.
+    if (srcGroupFilter === '__none') { if (grp) return; }
+    else if (srcGroupFilter !== null && grp !== srcGroupFilter) return;
+    shown++;
+    const row = document.createElement('div');
+    row.className = 'src-row' + (srcSelected.has(i) ? ' selected' : '');
+    row.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:11px;padding:4px 6px;border-bottom:1px solid var(--border)'+(off?';opacity:.45':'');
+
+    if (i === srcEditIdx) {
+      // Inline edit mode: URL + group inputs, save/cancel.
+      row.innerHTML =
+        '<span style="color:var(--dim);width:24px;flex-shrink:0;text-align:right">'+shown+'</span>'+
+        '<input class="sched-in" id="src-edit-url" value="'+esc(s.url)+'" style="flex:1;min-width:0;width:auto;text-align:left">'+
+        '<input class="sched-in" id="src-edit-group" value="'+esc(s.group||'')+'" placeholder="group" style="width:90px;text-align:left">'+
+        '<button class="btn teal" style="flex-shrink:0;padding:2px 8px" onclick="saveEditSource('+i+')" title="Save">✓</button>'+
+        '<button class="btn ghost" style="flex-shrink:0;padding:2px 8px" onclick="cancelEditSource()" title="Cancel">✕</button>';
+      box.appendChild(row);
+      const keys = e => { if (e.key === 'Enter') saveEditSource(i); else if (e.key === 'Escape') cancelEditSource(); };
+      row.querySelector('#src-edit-url').addEventListener('keydown', keys);
+      row.querySelector('#src-edit-group').addEventListener('keydown', keys);
+      const ed = row.querySelector('#src-edit-url');
+      ed.focus();
+      return;
+    }
+
+    const urlStyle = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'+(off?';text-decoration:line-through':'');
+    const isFile = !/^https?:\/\//i.test((s.url||'').trim());
+    row.innerHTML =
+      '<span style="color:var(--dim);width:24px;flex-shrink:0;text-align:right">'+shown+'</span>'+
+      '<button class="btn '+(off?'ghost':'teal')+'" style="flex-shrink:0;padding:2px 0;width:40px;justify-content:center" onclick="toggleSource('+i+')" title="'+(off?'Enable — include in tests':'Disable — exclude from tests (like commenting it out)')+'">'+(off?'off':'on')+'</button>'+
+      (isFile ? '<span title="Local file (read from disk each run)" style="flex-shrink:0">📄</span>' : '')+
+      '<span style="'+urlStyle+'" title="'+esc(s.url)+'">'+esc(s.url)+'</span>'+
+      (grp ? '<span class="gbadge '+esc(grp)+'" style="flex-shrink:0;font-size:10px;padding:2px 8px;display:inline-flex;align-items:center">'+esc(grp)+'</span>' : '');
+    box.appendChild(row);
+
+    // LMB: select (Ctrl/Shift multi). Double-click: inline edit.
+    row.onclick = ev => {
+      if (ev.target.closest('button')) return; // ON/OFF keeps its own handler
+      srcRowSelect(i, ev);
+    };
+    row.ondblclick = ev => {
+      if (ev.target.closest('button')) return;
+      editSource(i);
+    };
+    // RMB: context menu (select the row first if it isn't selected — like Vair).
+    row.oncontextmenu = ev => {
+      ev.preventDefault();
+      if (!srcSelected.has(i)) {
+        srcSelected.clear(); srcSelected.add(i); srcSelAnchor = i;
+        box.querySelectorAll('.src-row.selected').forEach(r => r.classList.remove('selected'));
+        row.classList.add('selected');
+      }
+      showSrcMenu(ev, i);
+    };
+
+    // LMB hold + drag moves the row — the whole selection moves together when
+    // the dragged row is part of it.
+    row.draggable = true;
+    row.addEventListener('dragstart', e => {
+      if (!srcSelected.has(i)) {
+        // Select just this row without a re-render (a rebuild would kill the drag).
+        srcSelected.clear(); srcSelected.add(i); srcSelAnchor = i;
+        box.querySelectorAll('.src-row.selected').forEach(r => r.classList.remove('selected'));
+        row.classList.add('selected');
+      }
+      srcDragIdx = i;
+      row.style.opacity = '.35';
+      e.dataTransfer.effectAllowed = 'move';
+      try { e.dataTransfer.setData('text/plain', ''); } catch(_) {}
+    });
+    row.addEventListener('dragend', () => {
+      srcDragIdx = null; row.style.opacity = '';
+      renderSources();
+    });
+    row.addEventListener('dragover', e => {
+      if (srcDragIdx === null) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      row.classList.add('drag-over');
+    });
+    row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
+    row.addEventListener('drop', e => {
+      e.preventDefault();
+      row.classList.remove('drag-over');
+      if (srcDragIdx === null || srcSelected.has(i)) return; // dropping onto the selection = no-op
+      const moving = [...srcSelected].sort((a,b) => a-b);
+      const items = moving.map(k => sourcesList[k]);
+      for (let k = moving.length-1; k >= 0; k--) sourcesList.splice(moving[k], 1);
+      const to = i - moving.filter(k => k < i).length; // insert before the drop target
+      sourcesList.splice(to, 0, ...items);
+      srcSelected = new Set(items.map((_,n) => to + n)); // keep the moved block selected
+      srcSelAnchor = to;
+      srcDragIdx = null;
+      renderSources();
+      saveSources();
+    });
+  });
+  const lbl = document.getElementById('src-count-lbl');
+  if (lbl) {
+    const manualTotal = sourcesList.filter(s => !(s.file||'').trim()).length;
+    const fromFiles = sourcesList.length - manualTotal;
+    lbl.textContent = active + '/' + manualTotal + ' active' +
+      (fromFiles ? ' · ' + fromFiles + ' from file(s)' : '');
+  }
+}
+
+// ── Config Sources context menu (Vair-style) ────────────────────────────────
+function showSrcMenu(ev, idx) {
+  closeSrcMenu();
+  const n = srcSelected.size;
+  const label = n > 1 ? n + ' sources' : 'source';
+  const m = document.createElement('div');
+  m.className = 'ctx-menu'; m.id = 'src-ctx-menu';
+  let html = '';
+  if (n <= 1) html += '<div class="ctx-menu-item" onclick="editSource('+idx+');closeSrcMenu()">✎ Edit</div>';
+  html += '<div class="ctx-menu-item" onclick="copySelectedSources();closeSrcMenu()">Copy URL' + (n > 1 ? 's ('+n+')' : '') + '</div>';
+  html += '<div class="ctx-menu-item" onclick="selectAllSources();closeSrcMenu()">Select all</div>';
+  html += '<div class="ctx-sep"></div>';
+  html += '<div class="ctx-menu-item" onclick="setSelectedSourcesDisabled(false);closeSrcMenu()">Enable — ' + label + '</div>';
+  html += '<div class="ctx-menu-item" onclick="setSelectedSourcesDisabled(true);closeSrcMenu()">Disable — ' + label + '</div>';
+  html += '<div class="ctx-menu-item" onclick="setSelectedSourcesGroup();closeSrcMenu()">Set group…</div>';
+  html += '<div class="ctx-sep"></div>';
+  html += '<div class="ctx-menu-item danger" onclick="deleteSelectedSources();closeSrcMenu()">Delete ' + label + '</div>';
+  m.innerHTML = html;
+  m.style.left = ev.clientX + 'px'; m.style.top = ev.clientY + 'px';
+  document.body.appendChild(m);
+  const rect = m.getBoundingClientRect();
+  if (rect.right  > window.innerWidth)  m.style.left = (window.innerWidth  - rect.width  - 4) + 'px';
+  if (rect.bottom > window.innerHeight) m.style.top  = (window.innerHeight - rect.height - 4) + 'px';
+  setTimeout(() => document.addEventListener('click', closeSrcMenu, { once: true }), 10);
+}
+function closeSrcMenu() {
+  const m = document.getElementById('src-ctx-menu');
+  if (m) m.remove();
+}
+
+function copySelectedSources() {
+  const urls = [...srcSelected].sort((a,b) => a-b).map(k => sourcesList[k].url).join('\n');
+  if (urls) navigator.clipboard.writeText(urls).catch(() => {});
+}
+
+function selectAllSources() {
+  srcVisibleIndices().forEach(k => srcSelected.add(k));
+  renderSources();
+}
+
+function setSelectedSourcesDisabled(dis) {
+  [...srcSelected].forEach(k => { if (sourcesList[k]) sourcesList[k].disabled = dis; });
+  renderSources();
+  saveSources();
+}
+
+function setSelectedSourcesGroup() {
+  const cur = srcSelected.size === 1 ? (sourcesList[[...srcSelected][0]].group || '') : '';
+  const g = prompt('Group name (empty = no group):', cur);
+  if (g === null) return;
+  [...srcSelected].forEach(k => { if (sourcesList[k]) sourcesList[k].group = g.trim(); });
+  renderSources();
+  saveSources();
+}
+
+function deleteSelectedSources() {
+  const idxs = [...srcSelected].sort((a,b) => b-a);
+  if (!idxs.length) return;
+  if (idxs.length > 1 && !confirm('Delete ' + idxs.length + ' sources?')) return;
+  idxs.forEach(k => sourcesList.splice(k, 1));
+  srcSelected.clear(); srcSelAnchor = null; srcEditIdx = null;
+  renderSources();
+  saveSources();
+}
+
+// addSource adds every non-empty line of the textarea (bulk paste support).
+function addSource() {
+  const box = document.getElementById('src-add-urls');
+  const grpEl = document.getElementById('src-add-group');
+  const grp = grpEl.value.trim();
+  const urls = box.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  if (!urls.length) return;
+  addSourceURLs(urls, grp);
+  box.value = ''; grpEl.value = '';
+}
+
+// addSourceURLs appends URLs (skipping exact duplicates) and saves.
+function addSourceURLs(urls, grp) {
+  let added = 0;
+  urls.forEach(u => {
+    if (!sourcesList.some(s => s.url === u)) { sourcesList.push({ url: u, group: grp }); added++; }
+  });
+  if (added > 0) { renderSources(); saveSources(); }
+  return added;
+}
+
+// addSourceFiles opens the native OS file-picker and imports each chosen file.
+// A file listing source URLs (raw.github links, one per line) has its URLs added
+// as sources, tagged with the file so they're grouped and can be re-read. A file
+// of proxy configs is instead added as one local config-source (its path).
+function fileBase(p){ const s=(p||'').replace(/\\/g,'/'); const i=s.lastIndexOf('/'); return i>=0?s.slice(i+1):s; }
+
+function addSourceFiles() {
+  fetch('/api/pick-file?multi=1&filter=config&title=' + encodeURIComponent('Select source-list file(s)'), { method: 'POST' })
+    .then(r => r.json())
+    .then(res => {
+      if (!res.ok) { alert('Could not open file dialog: ' + (res.error || 'unknown error')); return; }
+      (res.paths || []).forEach(p => importSourceFile(p, false));
+    })
+    .catch(err => alert('File dialog failed: ' + err));
+}
+
+// importSourceFile reads a file's source URLs and (re)adds them as sources tagged
+// with that file. quiet suppresses the "no URLs" alert (used on re-read).
+function importSourceFile(path, quiet) {
+  fetch('/api/read-source-file?path=' + encodeURIComponent(path), { method: 'POST' })
+    .then(r => r.json())
+    .then(res => {
+      if (!res.ok) { alert('Could not read file: ' + (res.error || 'unknown error')); return; }
+      const urls = res.urls || [];
+      const grp = document.getElementById('src-add-group').value.trim();
+      // Re-actualization: drop this file's previous sources first.
+      sourcesList = sourcesList.filter(s => (s.file || '') !== path);
+      if (!urls.length) {
+        if (res.has_config) {
+          // Not a URL list but a config file — add the file itself as a source.
+          if (!sourcesList.some(s => s.url === path)) sourcesList.push({ url: path, group: grp });
+        } else if (!quiet) {
+          alert('No source URLs found in ' + fileBase(path));
+        }
+        renderSources(); saveSources();
+        return;
+      }
+      let added = 0;
+      urls.forEach(u => {
+        if (!sourcesList.some(s => s.url === u)) { sourcesList.push({ url: u, group: grp, file: path }); added++; }
+      });
+      renderSources(); saveSources();
+      if (!quiet && added === 0) alert('All ' + urls.length + ' source(s) from ' + fileBase(path) + ' were already in the list.');
+    })
+    .catch(err => alert('Read failed: ' + err));
+}
+
+function removeSourceFile(path) {
+  sourcesList = sourcesList.filter(s => (s.file || '') !== path);
+  renderSources(); saveSources();
+}
+
+// renderSourceFiles lists the imported source-list files with a per-file source
+// count and re-read / remove actions.
+function renderSourceFiles() {
+  const box = document.getElementById('src-files');
+  if (!box) return;
+  const counts = {};
+  sourcesList.forEach(s => { const f=(s.file||'').trim(); if (f) counts[f]=(counts[f]||0)+1; });
+  const files = Object.keys(counts);
+  if (!files.length) { box.style.display='none'; box.innerHTML=''; return; }
+  box.style.display='flex';
+  box.innerHTML = '<div style="font-size:9px;color:var(--dim);text-transform:uppercase;letter-spacing:.05em">Imported files</div>';
+  files.forEach(f => {
+    const row = document.createElement('div');
+    row.style.cssText='display:flex;align-items:center;gap:8px;font-size:11px;padding:3px 6px;background:var(--bg2);border:1px solid var(--border);border-radius:3px';
+    row.innerHTML =
+      '<span title="'+esc(f)+'" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📄 '+esc(fileBase(f))+'</span>'+
+      '<span style="color:var(--accent);flex-shrink:0">'+counts[f]+' source'+(counts[f]>1?'s':'')+'</span>';
+    const reread=document.createElement('button'); reread.className='btn ghost'; reread.textContent='↻'; reread.title='Re-read this file from disk'; reread.style.cssText='flex-shrink:0;padding:2px 8px'; reread.onclick=()=>importSourceFile(f,false);
+    const rm=document.createElement('button'); rm.className='btn ghost'; rm.textContent='✕'; rm.title='Remove this file’s sources'; rm.style.cssText='flex-shrink:0;padding:2px 8px'; rm.onclick=()=>removeSourceFile(f);
+    row.appendChild(reread); row.appendChild(rm);
+    box.appendChild(row);
+  });
+}
+
+function editSource(i) { srcEditIdx = i; renderSources(); const el = document.getElementById('src-edit-url'); if (el) el.focus(); }
+function cancelEditSource() { srcEditIdx = null; renderSources(); }
+function saveEditSource(i) {
+  const u = document.getElementById('src-edit-url').value.trim();
+  const g = document.getElementById('src-edit-group').value.trim();
+  if (!u) return;
+  sourcesList[i].url = u;
+  sourcesList[i].group = g;
+  srcEditIdx = null;
+  renderSources();
+  saveSources();
+}
+
+function toggleSource(i) {
+  sourcesList[i].disabled = !sourcesList[i].disabled;
+  renderSources();
+  saveSources();
+}
+
+
+function saveSources() {
+  return fetch('/api/sources', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ sources: sourcesList })
+  }).catch(console.error);
+}
+
+function applySourcesReload() {
+  // Sources are saved regardless; the re-fetch is refused (409) while a test or
+  // auto-run is in progress — they'll be picked up on the next run.
+  saveSources().then(() => fetch('/api/fetch', {method:'POST'})).then(r => {
+    if (r && !r.ok) r.text().then(t =>
+      alert('Sources saved. Reload skipped — ' + t + '.\nThey will apply on the next auto-run, or reload manually once it finishes.'));
+  }).catch(console.error);
+}
+
+// Virtual-scroll: re-render the visible window of each table on scroll/resize.
+(function attachVScroll(){
+  function hook(el, render){
+    if (!el) return;
+    let t = null;
+    el.addEventListener('scroll', () => {
+      if (t) return;
+      t = requestAnimationFrame(() => { t = null; render(); });
+    }, { passive: true });
+  }
+  hook(document.querySelector('.tw'),   renderS1Rows);
+  hook(document.getElementById('sp-tw'), renderS2Rows);
+  window.addEventListener('resize', () => { renderS1Rows(); renderS2Rows(); });
+})();
+
+// Replace native number spinners with themed ▲/▼ stepper buttons.
+function numStep(el, dir){
+  const step = parseFloat(el.step) || 1;
+  const min  = el.min !== '' ? parseFloat(el.min) : -Infinity;
+  const max  = el.max !== '' ? parseFloat(el.max) :  Infinity;
+  let v = (parseFloat(el.value) || 0) + dir * step;
+  v = Math.min(max, Math.max(min, v));
+  el.value = Number.isInteger(step) ? Math.round(v) : +v.toFixed(2);
+  el.dispatchEvent(new Event('input',  { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+}
+function decorateNumberInputs(){
+  document.querySelectorAll('input[type=number]').forEach(el => {
+    if (el.dataset.stepped) return;
+    el.dataset.stepped = '1';
+    const wrap = document.createElement('span');
+    wrap.className = 'numfield';
+    el.parentNode.insertBefore(wrap, el);
+    wrap.appendChild(el);
+    const btns = document.createElement('span');
+    btns.className = 'numbtns';
+    const up = document.createElement('button');   up.type='button'; up.className='numbtn'; up.tabIndex=-1; up.textContent='▲';
+    const dn = document.createElement('button');   dn.type='button'; dn.className='numbtn'; dn.tabIndex=-1; dn.textContent='▼';
+    up.addEventListener('click', () => numStep(el, 1));
+    dn.addEventListener('click', () => numStep(el, -1));
+    btns.appendChild(up); btns.appendChild(dn);
+    wrap.appendChild(btns);
+  });
+}
+
+// enterSnapshotMode turns the page into a read-only viewer of a saved snapshot
+// (opened in a new browser tab via "View"): no live stream, no testing controls.
+function enterSnapshotMode(id) {
+  document.title = 'Vair Collector — Snapshot #' + id;
+  const banner = document.createElement('div');
+  banner.style.cssText = 'flex-shrink:0;background:rgba(232,197,71,.12);border-bottom:1px solid rgba(232,197,71,.35);color:var(--accent);font-size:11px;font-weight:700;padding:5px 14px;text-align:center;letter-spacing:.04em';
+  banner.textContent = '📸 Read-only snapshot view — saved test results';
+  document.body.insertBefore(banner, document.body.firstChild);
+  // Hide the live-only controls: Auto Run tab + the bulk action buttons.
+  ['tab-btn-3','btns-p1','btns-p2'].forEach(s => { const el=document.getElementById(s); if(el) el.style.display='none'; });
+  // Load settings so the Rename tab uses the configured GitHub publish min-speed.
+  loadSettingsUI();
+  fetch('/api/snapshot/data?id=' + id)
+    .then(r => { if (!r.ok) throw new Error('not available (it may have been trimmed)'); return r.json(); })
+    .then(d => {
+      onSourcesInit(d.sources || []);
+      onFetchDone({ total: (d.entries||[]).length, entries: d.entries || [] });
+      switchTab(1);
+    })
+    .catch(err => {
+      document.getElementById('msg').innerHTML = '<span style="color:var(--red)">Snapshot ' + esc(String(err)) + '</span>';
+      switchTab(1);
+    });
+}
+
+// ── Light / dark theme ──────────────────────────────────────────────────────
+// The palette is a set of CSS variables; body.theme-light overrides them. The
+// choice is a pure UI preference, persisted in localStorage (per browser). An
+// inline script at the top of <body> applies it before first paint (no flash).
+function applyTheme(t) {
+  const light = t === 'light';
+  document.body.classList.toggle('theme-light', light);
+  const btn = document.getElementById('btn-theme');
+  if (btn) {
+    btn.textContent = light ? '☀' : '🌙';
+    btn.title = light ? 'Switch to dark theme' : 'Switch to light theme';
+  }
+}
+function toggleTheme() {
+  const light = !document.body.classList.contains('theme-light');
+  const t = light ? 'light' : 'dark';
+  try { localStorage.setItem('vc-theme', t); } catch (e) {}
+  applyTheme(t);
+}
+function initTheme() {
+  let t = 'dark';
+  try { t = localStorage.getItem('vc-theme') || 'dark'; } catch (e) {}
+  applyTheme(t);
+}
+
+// Initial state.
+initTheme();
+renderTypeFilters();
+if (SNAPSHOT_ID) {
+  enterSnapshotMode(SNAPSHOT_ID);
+} else {
+  // Auto Run is the landing tab; load its settings + sources.
+  loadSettingsUI();
+  decorateNumberInputs();
+  switchTab(3);
+}
+</script>
+</body>
+</html>

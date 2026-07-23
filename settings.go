@@ -1,0 +1,456 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Application settings (sources + testing timings), persisted to disk.
+// The current* / getSources accessors read values under a mutex, so edits from
+// the UI apply without a restart. Behavior is synchronized with Vair
+// (see vair/settings.go).
+// ─────────────────────────────────────────────────────────────────────────────
+
+type AppSettings struct {
+	Sources              []SourceDef `json:"sources"`
+	PingTestURL          string      `json:"ping_test_url,omitempty"`
+	SpeedTestURL         string      `json:"speed_test_url,omitempty"`
+	SpeedTestURLFallback string      `json:"speed_test_url_fallback,omitempty"`
+	PingTimeoutMs        int         `json:"ping_timeout_ms,omitempty"`
+	WarmupTimeoutMs      int         `json:"warmup_timeout_ms,omitempty"`
+	SpeedDurationSec     int         `json:"speed_duration_sec,omitempty"`
+	PingConcurrency      int         `json:"ping_concurrency,omitempty"`
+	SpeedConcurrency     int         `json:"speed_concurrency,omitempty"`
+	// GitHub auto-publish destination + token. Empty values fall back to the
+	// (empty) built-in defaults, so the published code carries no personal data.
+	GithubOwner string `json:"github_owner,omitempty"`
+	GithubRepo  string `json:"github_repo,omitempty"`
+	GithubFile  string `json:"github_file,omitempty"`
+	GithubPAT   string `json:"github_pat,omitempty"`
+	// Schedule holds the Auto Run schedule settings so they survive a page reload.
+	Schedule SchedConfig `json:"schedule,omitempty"`
+	// SnapshotKeep is how many saved result snapshots to retain (default 5).
+	SnapshotKeep int `json:"snapshot_keep,omitempty"`
+	// Config renaming (GeoIP country/flag). RenameEnabled is a pointer so an unset
+	// value (nil) defaults to enabled — preserving the historic always-rename
+	// behavior. GeoCountryPath / GeoASNPath are user-selected MaxMind GeoLite2
+	// database files; when empty the DBs are auto-detected next to the exe.
+	RenameEnabled  *bool  `json:"rename_enabled,omitempty"`
+	GeoCountryPath string `json:"geo_country_path,omitempty"`
+	GeoASNPath     string `json:"geo_asn_path,omitempty"`
+	// EnabledProtocols lists which node protocols to load + test. An empty/unset
+	// list means all supported protocols are enabled (the default).
+	EnabledProtocols []string `json:"enabled_protocols,omitempty"`
+	// Engine binary locations, chosen by the user via the native file dialog.
+	// Empty falls back to the CLI argument / auto-detected binary (app.xrayBin,
+	// app.singboxBin).
+	XrayPath    string `json:"xray_path,omitempty"`
+	SingboxPath string `json:"singbox_path,omitempty"`
+	// GithubTargets maps protocol subsets to files in the GitHub repo (e.g. only
+	// VLESS → vless_alive.txt). Empty falls back to a single target using the
+	// legacy GithubFile with all protocols.
+	GithubTargets []PublishTarget `json:"github_targets,omitempty"`
+}
+
+// PublishTarget maps a set of protocols to an output file (a path in the GitHub
+// repo, or a local filesystem path). An empty Protocols list means "all
+// protocols" — every config that passed testing goes into this file.
+type PublishTarget struct {
+	File      string   `json:"file"`
+	Protocols []string `json:"protocols,omitempty"`
+}
+
+// protoSetOf turns a target's protocol list into a lookup set. A nil result
+// means "all protocols" (no filtering).
+func protoSetOf(protos []string) map[string]bool {
+	if len(protos) == 0 {
+		return nil
+	}
+	m := make(map[string]bool, len(protos))
+	for _, p := range protos {
+		if p = strings.ToLower(strings.TrimSpace(p)); p != "" {
+			m[p] = true
+		}
+	}
+	return m
+}
+
+// githubTargets returns the configured GitHub publish targets, migrating the
+// legacy single-file setting into one all-protocols target when none are set.
+func githubTargets() []PublishTarget {
+	settingsMu.RLock()
+	t := append([]PublishTarget(nil), appSettings.GithubTargets...)
+	legacy := strings.TrimSpace(appSettings.GithubFile)
+	settingsMu.RUnlock()
+	// Keep only targets with a non-empty file.
+	var out []PublishTarget
+	for _, x := range t {
+		if strings.TrimSpace(x.File) != "" {
+			out = append(out, x)
+		}
+	}
+	if len(out) == 0 {
+		file := legacy
+		if file == "" {
+			file = githubFile // "alive.txt"
+		}
+		return []PublishTarget{{File: file}}
+	}
+	return out
+}
+
+// allProtocols is the full set of supported node protocols, in display order.
+var allProtocols = []string{"vless", "vmess", "trojan", "ss", "hysteria2", "tuic"}
+
+// cleanProtocols lowercases the input and keeps only recognised protocol names.
+func cleanProtocols(in []string) []string {
+	var out []string
+	for _, p := range in {
+		p = strings.ToLower(strings.TrimSpace(p))
+		for _, known := range allProtocols {
+			if p == known {
+				out = append(out, p)
+				break
+			}
+		}
+	}
+	return out
+}
+
+var (
+	settingsMu  sync.RWMutex
+	appSettings AppSettings
+)
+
+// defaultSources returns a fresh copy of the built-in source list.
+func defaultSources() []SourceDef {
+	src := make([]SourceDef, len(sourceDefs))
+	copy(src, sourceDefs)
+	return src
+}
+
+// defaultSettings returns settings populated with the built-in defaults.
+func defaultSettings() AppSettings {
+	return AppSettings{
+		Sources:          defaultSources(),
+		PingTimeoutMs:    defaultPingTimeoutMs,
+		WarmupTimeoutMs:  defaultWarmupTimeoutMs,
+		SpeedDurationSec: defaultSpeedDurationSec,
+		PingConcurrency:  defaultPingConcurrency,
+		SpeedConcurrency: defaultSpeedConcurrency,
+	}
+}
+
+// settingsDir returns the per-user storage directory %LOCALAPPDATA%\vair-collector
+// (falling back to %APPDATA% or the working directory). Mirrors Vair's layout.
+func settingsDir() string {
+	if d := os.Getenv("LOCALAPPDATA"); d != "" {
+		return filepath.Join(d, "vair-collector")
+	}
+	if d := os.Getenv("APPDATA"); d != "" {
+		return filepath.Join(d, "vair-collector")
+	}
+	return "."
+}
+
+// settingsPath returns the on-disk settings file inside settingsDir().
+func settingsPath() string {
+	return filepath.Join(settingsDir(), "vair-collector-settings.json")
+}
+
+// loadSettings reads settings from disk; a missing or invalid file falls back
+// to the built-in defaults. Numeric zero values are tolerated — the current*
+// accessors substitute defaults/clamps at read time.
+func loadSettings() {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	appSettings = defaultSettings()
+	data, err := os.ReadFile(settingsPath())
+	if err != nil {
+		return
+	}
+	var loaded AppSettings
+	if err := json.Unmarshal(data, &loaded); err != nil {
+		return
+	}
+	appSettings = loaded
+	if len(appSettings.Sources) == 0 {
+		appSettings.Sources = defaultSources()
+	}
+}
+
+// saveSettings writes the current settings to disk (pretty-printed),
+// creating the storage directory if needed.
+func saveSettings() error {
+	settingsMu.RLock()
+	data, err := json.MarshalIndent(appSettings, "", "  ")
+	settingsMu.RUnlock()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(settingsDir(), 0755); err != nil {
+		return err
+	}
+	return os.WriteFile(settingsPath(), data, 0644)
+}
+
+// ─────────────────────────────── accessors ───────────────────────────────────
+
+func currentPingURL() string {
+	settingsMu.RLock()
+	u := strings.TrimSpace(appSettings.PingTestURL)
+	settingsMu.RUnlock()
+	if u == "" {
+		return pingTestURLDefault
+	}
+	return u
+}
+
+func currentSpeedURL() string {
+	settingsMu.RLock()
+	u := strings.TrimSpace(appSettings.SpeedTestURL)
+	settingsMu.RUnlock()
+	if u == "" {
+		return speedTestURLDefault
+	}
+	return u
+}
+
+// currentSpeedFallbackURL distinguishes three cases: "__none" → disabled (""),
+// "" / unset → the CacheFly default (on by default), anything else → custom.
+func currentSpeedFallbackURL() string {
+	settingsMu.RLock()
+	u := strings.TrimSpace(appSettings.SpeedTestURLFallback)
+	settingsMu.RUnlock()
+	switch u {
+	case "__none":
+		return ""
+	case "":
+		return speedFallbackDefaultURL
+	}
+	return u
+}
+
+func currentPingTimeout() time.Duration {
+	settingsMu.RLock()
+	ms := appSettings.PingTimeoutMs
+	settingsMu.RUnlock()
+	if ms < minPingTimeoutMs || ms > maxPingTimeoutMs {
+		ms = defaultPingTimeoutMs
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+func currentWarmupTimeout() time.Duration {
+	settingsMu.RLock()
+	ms := appSettings.WarmupTimeoutMs
+	settingsMu.RUnlock()
+	if ms < minWarmupTimeoutMs || ms > maxWarmupTimeoutMs {
+		ms = defaultWarmupTimeoutMs
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+func currentSpeedDuration() time.Duration {
+	settingsMu.RLock()
+	s := appSettings.SpeedDurationSec
+	settingsMu.RUnlock()
+	if s < minSpeedDurationSec || s > maxSpeedDurationSec {
+		s = defaultSpeedDurationSec
+	}
+	return time.Duration(s) * time.Second
+}
+
+func currentPingConcurrency() int {
+	settingsMu.RLock()
+	n := appSettings.PingConcurrency
+	settingsMu.RUnlock()
+	if n <= 0 {
+		return defaultPingConcurrency
+	}
+	if n > maxPingConcurrency {
+		return maxPingConcurrency
+	}
+	return n
+}
+
+func currentSpeedConcurrency() int {
+	settingsMu.RLock()
+	n := appSettings.SpeedConcurrency
+	settingsMu.RUnlock()
+	if n <= 0 {
+		return defaultSpeedConcurrency
+	}
+	if n > maxSpeedConcurrency {
+		return maxSpeedConcurrency
+	}
+	return n
+}
+
+// GitHub auto-publish accessors. Each returns the user's configured value, or
+// the built-in default (empty, except for the generic file name) when unset.
+
+func currentGithubOwner() string {
+	settingsMu.RLock()
+	v := strings.TrimSpace(appSettings.GithubOwner)
+	settingsMu.RUnlock()
+	if v == "" {
+		return githubOwner
+	}
+	return v
+}
+
+func currentGithubRepo() string {
+	settingsMu.RLock()
+	v := strings.TrimSpace(appSettings.GithubRepo)
+	settingsMu.RUnlock()
+	if v == "" {
+		return githubRepo
+	}
+	return v
+}
+
+func currentGithubFile() string {
+	settingsMu.RLock()
+	v := strings.TrimSpace(appSettings.GithubFile)
+	settingsMu.RUnlock()
+	if v == "" {
+		return githubFile
+	}
+	return v
+}
+
+func currentGithubPAT() string {
+	settingsMu.RLock()
+	t := strings.TrimSpace(appSettings.GithubPAT)
+	settingsMu.RUnlock()
+	if t == "" {
+		return githubPAT
+	}
+	return t
+}
+
+// currentSchedule returns the persisted Auto Run schedule settings.
+func currentSchedule() SchedConfig {
+	settingsMu.RLock()
+	defer settingsMu.RUnlock()
+	return appSettings.Schedule
+}
+
+// renameEnabled reports whether GeoIP config renaming is turned on. An unset
+// value (nil) defaults to true, preserving the historic always-rename behavior.
+func renameEnabled() bool {
+	settingsMu.RLock()
+	defer settingsMu.RUnlock()
+	if appSettings.RenameEnabled == nil {
+		return true
+	}
+	return *appSettings.RenameEnabled
+}
+
+// currentGeoCountryPath returns the user-selected Country MMDB path ("" = auto).
+func currentGeoCountryPath() string {
+	settingsMu.RLock()
+	defer settingsMu.RUnlock()
+	return strings.TrimSpace(appSettings.GeoCountryPath)
+}
+
+// currentGeoASNPath returns the user-selected ASN MMDB path ("" = auto).
+func currentGeoASNPath() string {
+	settingsMu.RLock()
+	defer settingsMu.RUnlock()
+	return strings.TrimSpace(appSettings.GeoASNPath)
+}
+
+// enabledProtocols returns the user's protocol selection (a copy). An empty
+// result means "all" — callers should treat it via enabledProtocolsSet.
+func enabledProtocols() []string {
+	settingsMu.RLock()
+	defer settingsMu.RUnlock()
+	return append([]string(nil), appSettings.EnabledProtocols...)
+}
+
+// enabledProtocolsSet returns the set of protocols enabled for loading + testing.
+// An unset/empty selection means every supported protocol is enabled.
+func enabledProtocolsSet() map[string]bool {
+	list := enabledProtocols()
+	set := make(map[string]bool, len(allProtocols))
+	if len(list) == 0 {
+		for _, p := range allProtocols {
+			set[p] = true
+		}
+		return set
+	}
+	for _, p := range list {
+		set[strings.ToLower(strings.TrimSpace(p))] = true
+	}
+	return set
+}
+
+// currentXrayBin returns the effective xray binary: the user-selected path, or
+// the startup CLI arg / auto-detected binary.
+func currentXrayBin() string {
+	settingsMu.RLock()
+	p := strings.TrimSpace(appSettings.XrayPath)
+	settingsMu.RUnlock()
+	if p != "" {
+		return p
+	}
+	return app.xrayBin
+}
+
+// currentSingboxBin returns the effective sing-box binary: the user-selected
+// path, or the startup CLI arg / auto-detected binary ("" if none).
+func currentSingboxBin() string {
+	settingsMu.RLock()
+	p := strings.TrimSpace(appSettings.SingboxPath)
+	settingsMu.RUnlock()
+	if p != "" {
+		return p
+	}
+	return app.singboxBin
+}
+
+// setEnginePath persists the path to an engine binary ("xray" or "singbox").
+// An empty path clears the override (falls back to the startup binary).
+func setEnginePath(kind, path string) {
+	path = strings.TrimSpace(path)
+	settingsMu.Lock()
+	switch kind {
+	case "xray":
+		appSettings.XrayPath = path
+	case "singbox":
+		appSettings.SingboxPath = path
+	}
+	settingsMu.Unlock()
+	saveSettings()
+}
+
+// setGeoPath persists the path to a MaxMind database of the given kind
+// ("country" or "asn"). An empty path clears the selection.
+func setGeoPath(kind, path string) {
+	path = strings.TrimSpace(path)
+	settingsMu.Lock()
+	switch kind {
+	case "country":
+		appSettings.GeoCountryPath = path
+	case "asn":
+		appSettings.GeoASNPath = path
+	}
+	settingsMu.Unlock()
+	saveSettings()
+}
+
+// getSources returns a copy of the active source list.
+func getSources() []SourceDef {
+	settingsMu.RLock()
+	defer settingsMu.RUnlock()
+	out := make([]SourceDef, len(appSettings.Sources))
+	copy(out, appSettings.Sources)
+	return out
+}
