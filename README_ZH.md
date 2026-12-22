@@ -40,7 +40,7 @@ Vair Collector 从公开来源收集免费的代理配置——**VLESS、VMess�
 
 ## 快速开始
 
-1. 下载最新[发行版](https://github.com/lm705/vair-collector/releases)并解压。
+1. 从[最新发行版](https://github.com/lm705/vair-collector/releases/latest)下载 `vair-collector_<版本>_windows.zip` 并解压。
 2. 获取引擎：在该文件夹中运行 `powershell -ExecutionPolicy Bypass -File download-engines.ps1`——它会下载经过测试的 `xray.exe` 和 `sing-box.exe` 并校验其 SHA-256。也可以自行从 [Xray-core 发行版](https://github.com/XTLS/Xray-core/releases) 和 [sing-box 发行版](https://github.com/SagerNet/sing-box/releases) 下载放入。
 3. `sing-box.exe` 是可选的，但没有它就无法测试 Hysteria2 / Hysteria / TUIC / AnyTLS 以及 xray 拒绝的配置。
 4. *（可选，用于国家旗帜）* 从 [MaxMind](https://www.maxmind.com/) 获取 `GeoLite2-Country.mmdb` 和 `GeoLite2-ASN.mmdb` — 将它们放在可执行文件旁边，或稍后在 **Auto Run → Rename configs** 中选择。
@@ -51,6 +51,8 @@ Vair Collector 从公开来源收集免费的代理配置——**VLESS、VMess�
    两个二进制文件也会在可执行文件旁自动检测，其位置还可在 **Auto Run → Engines** 中设置，因此参数是可选的。
 6. 控制台会询问 Web 界面的端口——按 Enter 保留建议的端口（上次使用的端口，首次为 `8080`）；20 秒内无回答则自动采用。如需跳过询问，可在命令行中指定端口：`vair-collector.exe --port 8090`。
 7. 在浏览器中打开 `http://localhost:<端口>`。
+
+**更新：** 用新版本替换 `vair-collector.exe` 和 `download-engines.ps1`，然后重新运行该脚本：它会下载此版本测试时所用的引擎版本。设置会保留。
 
 ### 从源码构建
 
@@ -105,7 +107,7 @@ Auto Run 标签页中的 **📁 Open folder** 按钮可打开该文件夹。该�
 4. **组装** — `旗帜 + 国家 [+ CIDR]`，例如 `🇩🇪 Germany` 或 `🇷🇺 Russia [CIDR]`。国家名会规范化为统一的英文拼写（`Türkiye → Turkey`）。
 5. **排序** — 按名称，俄罗斯排在最后；同名配置中最快的在前。
 
-Rename 标签页和两种导出都走相同的步骤，因此显示的正是将要发布的内容。IPv6 服务器和出口 IP 也能识别。
+Rename 标签页和两种导出都走相同的步骤，因此其中的名称和顺序与发布时一致。IPv6 服务器和出口 IP 也能识别。
 
 **Anycast 检测**在满足以下任一条件时将服务器标记为 `☁️ Anycast`：
 

@@ -38,7 +38,7 @@ The Vair client then loads that published list.
 
 ## Quick start
 
-1. Download the latest [release](https://github.com/lm705/vair-collector/releases) and unzip it.
+1. Download `vair-collector_<version>_windows.zip` from the [latest release](https://github.com/lm705/vair-collector/releases/latest) and unzip it.
 2. Get the engines: run `powershell -ExecutionPolicy Bypass -File download-engines.ps1` in the folder — it downloads the tested `xray.exe` and `sing-box.exe` and checks their SHA-256. Or put them there yourself from [Xray-core releases](https://github.com/XTLS/Xray-core/releases) and [sing-box releases](https://github.com/SagerNet/sing-box/releases).
 3. `sing-box.exe` is optional, but without it Hysteria2 / Hysteria / TUIC / AnyTLS and the configs xray refuses can't be tested.
 4. *(optional, for country flags)* get `GeoLite2-Country.mmdb` and `GeoLite2-ASN.mmdb` from [MaxMind](https://www.maxmind.com/) — place them next to the executable, or select them later in **Auto Run → Rename configs**.
@@ -49,6 +49,8 @@ The Vair client then loads that published list.
    Both binaries are also auto-detected next to the executable, and their locations can be set from **Auto Run → Engines**, so the arguments are optional.
 6. The console asks for the web UI port — Enter keeps the suggested one (the port used last time, `8080` the first time); with no answer it is taken after 20 seconds. To skip the question, give the port on the command line: `vair-collector.exe --port 8090`.
 7. Open `http://localhost:<port>` in your browser.
+
+**Updating:** replace `vair-collector.exe` and `download-engines.ps1` with the new ones and run the script again: it downloads the engine versions this release was tested with. Your settings are kept.
 
 ### Build from source
 
@@ -103,7 +105,7 @@ The steps:
 4. **Build** — `flag + country [+ CIDR]`, e.g. `🇩🇪 Germany` or `🇷🇺 Russia [CIDR]`. Country names are normalized to consistent English (`Türkiye → Turkey`).
 5. **Order** — by name, Russia last; under one name the fastest first.
 
-The Rename tab and both exports go through the same steps, so they show exactly what will be published. IPv6 servers and exit IPs are recognized too.
+The Rename tab and both exports go through the same steps, so the names and the order there are the ones that will be published. IPv6 servers and exit IPs are recognized too.
 
 **Anycast detection** labels a server `☁️ Anycast` when any of these hold:
 
