@@ -4,9 +4,9 @@
 
 > ⚠️ Перевод. Основная версия — [английская](README.md).
 
-Vair Collector собирает бесплатные прокси-конфигурации — **VLESS, VMess, Trojan, Shadowsocks, Hysteria2 и TUIC** — из открытых источников, проверяет их на доступность и скорость и публикует лучшие в GitHub-репозиторий и/или в локальные файлы. Это вспомогательный инструмент, который формирует список конфигураций для клиента [**Vair**](https://github.com/lm705/vair).
+Vair Collector собирает бесплатные прокси-конфигурации — **VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC и AnyTLS** — из открытых источников, проверяет их на доступность и скорость и публикует лучшие в GitHub-репозиторий и/или в локальные файлы. Это вспомогательный инструмент, который формирует список конфигураций для клиента [**Vair**](https://github.com/lm705/vair).
 
-Работает как локальное веб-приложение по адресу `http://localhost:8080`, тестируя конфигурации через [Xray-core](https://github.com/XTLS/Xray-core) (и, при необходимости, [sing-box](https://github.com/SagerNet/sing-box) для QUIC-протоколов Hysteria2 / TUIC).
+Работает как локальное веб-приложение по адресу `http://localhost:8080`, тестируя конфигурации через [Xray-core](https://github.com/XTLS/Xray-core) (и, при необходимости, [sing-box](https://github.com/SagerNet/sing-box) для Hysteria2 / TUIC / AnyTLS).
 
 Только на **Windows**.
 
@@ -29,9 +29,9 @@ Vair Collector собирает бесплатные прокси-конфигу
 
 ## Возможности
 
-- **Протоколы** — VLESS, VMess, Trojan, Shadowsocks (xray) и Hysteria2, TUIC (sing-box). Мультивыбор в Auto Run определяет, какие из них загружать и тестировать.
-- **Config Sources** — добавление / удаление / отключение источников-URL **и локальных файлов** прямо в интерфейсе, с разбивкой по вкладкам-группам; для каждого показывается, сколько конфигураций он дал. Локальные файлы перечитываются с диска при каждом прогоне.
-- **Движки (Engines)** — выбор бинарников `xray` и `sing-box` по их расположению на вашем компьютере (Auto Run → Engines).
+- **Протоколы** — VLESS, VMess, Trojan, Shadowsocks (xray) и Hysteria2, TUIC, AnyTLS (sing-box). Мультивыбор в Auto Run определяет, какие из них загружать и тестировать.
+- **Config Sources** — добавление / удаление / отключение источников-URL **и локальных файлов** прямо в интерфейсе, с разбивкой по вкладкам-группам; для каждого показывается, сколько конфигураций он дал. Локальные файлы перечитываются с диска при каждом прогоне. Кроме списков ссылок (обычных или в base64), источником может быть **подписка Clash / mihomo** (YAML со списком `proxies:`): каждый прокси превращается в ссылку на то же подключение; типы, которые коллектор не тестирует (wireguard, socks5, http, ssr, snell, …), пропускаются, и консоль пишет, сколько каких.
+- **Движки (Engines)** — выбор бинарников `xray` и `sing-box` по их расположению на вашем компьютере (Auto Run → Engines); там же видны их версии. Тестовые конфиги рассчитаны на **Xray-core 26.11.9** и **sing-box 1.14.5**. xray 26 отвергает часть ссылок, всё ещё частых в публичных списках, — `allowInsecure`, VLESS / Trojan без TLS на публичный адрес, транспорты HTTP/2 и QUIC, старые шифры Shadowsocks, — такие ссылки тестируются через sing-box; ссылки, которые не запустит ни один движок (например, VLESS поверх mKCP без TLS на публичный адрес), помечаются с причиной. Поддерживаются новые параметры ссылок: `pcs` / `vcn` (пиннинг сертификата), `ech`, `pqv`, VLESS `encryption`, xhttp `mode` / `extra`, gRPC `mode` / `authority`, `fm` (finalmask), mKCP `headerType` / `seed`.
 - **Публикация по протоколам** — запись в ваш GitHub `owner/repo` и/или в локальные файлы, с отдельным набором протоколов для каждого файла (например, VLESS → `vless_alive.txt`, Trojan + SS → `trojan_ss.txt`).
 - **Auto Run** — расписание циклов Fetch → Ping → Speed, с последовательным или параллельным таймером.
 - **История прогонов и снимки** — каждый прогон сохраняется; кнопка **View** открывает его полные результаты (Stage 1 / Stage 2 / Rename) в новой вкладке только для чтения.
@@ -41,15 +41,16 @@ Vair Collector собирает бесплатные прокси-конфигу
 ## Быстрый старт
 
 1. Скачайте последний [релиз](https://github.com/lm705/vair-collector/releases) и распакуйте.
-2. Положите `xray.exe` в ту же папку (скачать можно со [страницы релизов Xray-core](https://github.com/XTLS/Xray-core/releases)).
-3. *(опционально, для Hysteria2 / TUIC)* положите в папку и `sing-box.exe` (скачать со [страницы релизов sing-box](https://github.com/SagerNet/sing-box/releases)).
+2. Скачайте движки: запустите в папке `powershell -ExecutionPolicy Bypass -File download-engines.ps1` — он загрузит проверенные `xray.exe` и `sing-box.exe` и сверит их SHA-256. Либо положите их сами со страниц релизов [Xray-core](https://github.com/XTLS/Xray-core/releases) и [sing-box](https://github.com/SagerNet/sing-box/releases).
+3. `sing-box.exe` необязателен, но без него не тестируются Hysteria2 / TUIC / AnyTLS и конфиги, которые отвергает xray.
 4. *(опционально, для флагов стран)* скачайте `GeoLite2-Country.mmdb` и `GeoLite2-ASN.mmdb` с [MaxMind](https://www.maxmind.com/) — положите их рядом с исполняемым файлом или выберите позже во вкладке **Auto Run → Rename configs**.
 5. Запустите:
    ```
    vair-collector.exe xray.exe sing-box.exe
    ```
    Оба бинарника также автоматически ищутся рядом с исполняемым файлом, а их расположение можно задать во вкладке **Auto Run → Engines**, поэтому аргументы необязательны.
-6. Откройте `http://localhost:8080` в браузере.
+6. Консоль спросит порт веб-интерфейса — Enter оставляет предложенный (тот, что был в прошлый раз, при первом запуске `8080`); без ответа он принимается через 20 секунд. Чтобы не спрашивать, укажите порт в командной строке: `vair-collector.exe --port 8090`.
+7. Откройте `http://localhost:<порт>` в браузере.
 
 ### Сборка из исходников
 
@@ -57,7 +58,10 @@ Vair Collector собирает бесплатные прокси-конфигу
 
 ```
 go build -o vair-collector.exe .
+go test ./...
 ```
+
+Если `xray.exe` и `sing-box.exe` лежат рядом с исходниками, `go test` прогоняет все виды генерируемых тестовых конфигов через настоящие движки и пингует через локальные серверы xray / sing-box.
 
 ## Настройка
 
@@ -66,7 +70,7 @@ go build -o vair-collector.exe .
 - **Auto Run → Config Sources** — URL-источники и/или локальные файлы конфигураций (**📄 Add file(s)**). После загрузки для каждой строки показывается число конфигураций; локальные файлы перечитываются с диска при **Apply & Reload**.
 - **Auto Run → Protocols to load & test** — мультивыбор протоколов для сбора и тестирования.
 - **Auto Run → Engines** — расположение `xray.exe` и `sing-box.exe` на вашем компьютере.
-- **Auto Run → GitHub Publish** — назначение `owner` / `repo`, ваш персональный токен доступа (PAT) и один или несколько **файлов, каждый со своим набором протоколов** (например, VLESS → `vless_alive.txt`).
+- **Auto Run → GitHub Publish** — назначение `owner` / `repo`, ваш персональный токен доступа (PAT) и один или несколько **файлов, каждый со своим набором протоколов** (например, VLESS → `vless_alive.txt`). Файлы всегда записываются в ветку `main`, а если её в репозитории нет — в основную ветку.
 - **Auto Run → Save configs to a file** — те же файлы по протоколам, записанные локально.
 
 Все настройки хранятся локально в:
@@ -137,7 +141,7 @@ Vair Collector — технический инструмент для **сбор
 
 ## Статистика репозитория
 
-[![Visitors](https://hits.sh/github.com/lm705/vair-collector.svg?label=Visitors&color=e8c547&labelColor=555&style=for-the-badge)](https://hits.sh/github.com/lm705/vair-collector/)
+![](https://komarev.com/ghpvc/?username=lm705&label=Visitors&color=0e75b6&style=flat)
 <a href="https://www.star-history.com/?repos=lm705%2Fvair-collector&type=date&legend=top-left">
  <picture>
    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=lm705/vair-collector&type=date&theme=dark&legend=top-left" />

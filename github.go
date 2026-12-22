@@ -25,17 +25,53 @@ const (
 	githubRepo  = ""
 	githubFile  = "alive.txt"
 	githubPAT   = ""
+
+	// githubBranch is the branch the files are written to. Named in every
+	// request: without a name GitHub writes to the repository's default branch,
+	// and that one can be changed to a branch nobody downloads the files from.
+	githubBranch = "main"
 )
+
+// githubAPI is the API's address; the tests put a server of their own here.
+var githubAPI = "https://api.github.com"
 
 // githubContentsURL builds the GitHub contents API URL for one file.
 func githubContentsURL(owner, repo, file string) string {
-	return "https://api.github.com/repos/" + owner + "/" + repo + "/contents/" + strings.TrimLeft(file, "/")
+	return githubAPI + "/repos/" + owner + "/" + repo + "/contents/" + strings.TrimLeft(file, "/")
 }
 
-// githubFileSHA returns the SHA of an existing repo file (needed to update it),
-// or "" if it does not exist yet.
-func githubFileSHA(owner, repo, file, pat string) (string, error) {
-	req, _ := http.NewRequest("GET", githubContentsURL(owner, repo, file), nil)
+// githubTargetBranch is the branch to publish to: githubBranch, or "" — the
+// repository's default branch — when the repository has no such branch. Any
+// other answer is an error: a guess could put the files on the wrong branch.
+func githubTargetBranch(owner, repo, pat string) (string, error) {
+	req, err := http.NewRequest("GET", githubAPI+"/repos/"+owner+"/"+repo+"/branches/"+githubBranch, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+pat)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return githubBranch, nil
+	case http.StatusNotFound:
+		return "", nil
+	}
+	return "", fmt.Errorf("GitHub branch %s: status %d", githubBranch, resp.StatusCode)
+}
+
+// githubFileSHA returns the SHA of an existing repo file on branch (needed to
+// update it), or "" if it does not exist yet.
+func githubFileSHA(owner, repo, branch, file, pat string) (string, error) {
+	u := githubContentsURL(owner, repo, file)
+	if branch != "" {
+		u += "?ref=" + branch
+	}
+	req, _ := http.NewRequest("GET", u, nil)
 	req.Header.Set("Authorization", "Bearer "+pat)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := http.DefaultClient.Do(req)
@@ -58,9 +94,10 @@ func githubFileSHA(owner, repo, file, pat string) (string, error) {
 	return result.SHA, nil
 }
 
-// putGithubFile creates/updates one file in the repo with the given text.
-func putGithubFile(owner, repo, file, pat, text string, count int) error {
-	sha, err := githubFileSHA(owner, repo, file, pat)
+// putGithubFile creates/updates one file on branch ("" = the default one) with
+// the given text.
+func putGithubFile(owner, repo, branch, file, pat, text string, count int) error {
+	sha, err := githubFileSHA(owner, repo, branch, file, pat)
 	if err != nil {
 		return fmt.Errorf("get SHA: %w", err)
 	}
@@ -70,6 +107,9 @@ func putGithubFile(owner, repo, file, pat, text string, count int) error {
 	}
 	if sha != "" {
 		body["sha"] = sha
+	}
+	if branch != "" {
+		body["branch"] = branch
 	}
 	bodyBytes, _ := json.Marshal(body)
 	req, _ := http.NewRequest("PUT", githubContentsURL(owner, repo, file), strings.NewReader(string(bodyBytes)))
@@ -200,6 +240,10 @@ func publishToGithub(minSpeedMBps float64) (int, error) {
 	if owner == "" || repo == "" || pat == "" {
 		return 0, fmt.Errorf("GitHub not configured (set owner/repo and PAT in Auto Run)")
 	}
+	branch, err := githubTargetBranch(owner, repo, pat)
+	if err != nil {
+		return 0, err
+	}
 	var total int
 	var errs []string
 	for _, t := range githubTargets() {
@@ -212,7 +256,7 @@ func publishToGithub(minSpeedMBps float64) (int, error) {
 			errs = append(errs, file+": "+err.Error())
 			continue
 		}
-		if err := putGithubFile(owner, repo, file, pat, text, count); err != nil {
+		if err := putGithubFile(owner, repo, branch, file, pat, text, count); err != nil {
 			errs = append(errs, file+": "+err.Error())
 			continue
 		}

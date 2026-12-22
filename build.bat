@@ -26,7 +26,7 @@ if /i "%1"=="run" (
     set XRAY=%2
     if "%XRAY%"=="" set XRAY=xray.exe
     echo [2/2] Starting: vair-collector.exe %XRAY%
-    echo       UI: http://localhost:8080
+    echo       UI: http://localhost:^<port^> ^(the port is asked at start-up^)
     echo.
     vair-collector.exe %XRAY%
 ) else (
@@ -35,6 +35,7 @@ if /i "%1"=="run" (
     echo   vair-collector.exe xray.exe
     echo   vair-collector.exe xray.exe --port 8081
     echo.
-    echo Open: http://localhost:8080
+    echo Without --port it asks for the port at start-up ^(Enter = the last one used, 8080 the first time^).
+    echo Open: http://localhost:^<port^>
 )
 endlocal

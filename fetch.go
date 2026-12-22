@@ -49,8 +49,9 @@ func containsNodeScheme(s string) bool {
 // mifa.world) reject Go's default "Go-http-client" User-Agent with HTTP 403 as
 // an anti-bot measure and only answer a "real" client. A named UA passes that;
 // being unknown to subscription panels it also gets the plain URI / base64 list
-// rather than a clash-YAML / sing-box-JSON variant we don't parse. We don't
-// impersonate a browser or another product. (Mirrors Vair's subFetchUserAgent.)
+// as a rule. A panel that answers with a Clash YAML anyway is read too
+// (clash.go). We don't impersonate a browser or another product. (Mirrors
+// Vair's subFetchUserAgent.)
 const sourceFetchUserAgent = "Vair-Collector/1.0"
 
 // isLocalSource reports whether a source is a local file path rather than an
@@ -80,7 +81,7 @@ func fetchSource(srcURL string) (lines []string, isB64 bool, fetchErr string) {
 		if err != nil {
 			return nil, false, err.Error()
 		}
-		lines, isB64 = extractConfigLines(string(body))
+		lines, isB64 = extractConfigLines(string(body), srcURL)
 		return
 	}
 
@@ -102,18 +103,26 @@ func fetchSource(srcURL string) (lines []string, isB64 bool, fetchErr string) {
 	if err != nil {
 		return nil, false, err.Error()
 	}
-	lines, isB64 = extractConfigLines(string(body))
+	lines, isB64 = extractConfigLines(string(body), srcURL)
 	return
 }
 
 // extractConfigLines decodes a base64 subscription body if needed, then returns
-// every recognised proxy-node line it contains.
-func extractConfigLines(raw string) (lines []string, isB64 bool) {
+// every recognised proxy-node line it contains. A Clash / mihomo document (a
+// YAML "proxies:" list, no link on any line) is turned into links first; src
+// labels the console note about what it skipped.
+func extractConfigLines(raw, src string) (lines []string, isB64 bool) {
 	text := strings.TrimSpace(raw)
 	decoded, wasB64 := tryBase64(text)
 	if wasB64 {
 		text = decoded
 		isB64 = true
+	}
+	if links, note, ok := clashConfigsInText(text); ok {
+		if note != "" {
+			fmt.Printf("ℹ  Clash subscription %s: %s\n", src, note)
+		}
+		return links, isB64
 	}
 	scanner := bufio.NewScanner(strings.NewReader(text))
 	// Long base64 vmess:// lines can exceed bufio.Scanner's default 64 KB token
@@ -195,11 +204,12 @@ func fetchAll() {
 	go func() { wg.Wait(); close(resCh) }()
 
 	enabled := enabledProtocolsSet() // which protocols to load + test
-	// Without sing-box the QUIC-family protocols can't be tested, so don't load
+	// Without sing-box Hysteria2 / TUIC / AnyTLS can't be tested, so don't load
 	// them either — the stored preference still lists them for when it's added.
 	if currentSingboxBin() == "" {
 		delete(enabled, "hysteria2")
 		delete(enabled, "tuic")
+		delete(enabled, "anytls")
 	}
 	seen := make(map[string]struct{})
 	var allEntries []*ConfigEntry

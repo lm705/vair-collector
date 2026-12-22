@@ -1,0 +1,18 @@
+# Local user settings: sources, GitHub destination + access token, timings.
+# Stored in %LOCALAPPDATA%\vair-collector — never commit (contains secrets).
+vair-collector-settings.json
+
+# Build output (regenerate with build.bat / go build)
+*.exe
+
+# External tools — users download these themselves (see README)
+xray.exe
+sing-box.exe
+
+# Geo databases — download from MaxMind / upstream (see README); not redistributable
+*.mmdb
+geoip.dat
+geosite.dat
+
+# A list of configs to try the collector on
+test.txt

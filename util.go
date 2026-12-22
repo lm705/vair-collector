@@ -16,7 +16,8 @@ import (
 // ─────────────────────────────────────────────────────────────────────────────
 
 func extractSourceMeta(rawURL string) (repo, file string) {
-	// Local file source: label it by its filename rather than URL parsing.
+	// Local file source: label it by its filename (both columns) rather than a
+	// generic "local file", so Stage 1/2 show the actual file.
 	if isLocalSource(rawURL) {
 		name := localSourcePath(rawURL)
 		if i := strings.LastIndexAny(name, `/\`); i >= 0 {
@@ -26,7 +27,7 @@ func extractSourceMeta(rawURL string) (repo, file string) {
 		if dot := strings.LastIndex(name, "."); dot > 0 {
 			file = name[:dot]
 		}
-		return "local file", file
+		return name, file
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -34,7 +35,9 @@ func extractSourceMeta(rawURL string) (repo, file string) {
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	host := u.Hostname()
-	if strings.Contains(host, "github") {
+	// githack mirrors the raw.githubusercontent path layout (owner/repo/branch/…),
+	// so treat it like GitHub to show "owner/repo" instead of the bare host.
+	if strings.Contains(host, "github") || strings.Contains(host, "githack") {
 		if len(parts) >= 2 {
 			repo = parts[0] + "/" + parts[1]
 		}
@@ -86,8 +89,10 @@ func makeTransport(httpPort int) *http.Transport {
 	}
 }
 
-func writeTempJSON(data interface{}) (string, error) {
-	tmp, err := os.CreateTemp("", "xray-test-*.json")
+// writeTempJSON writes data to a new temp file named after pattern (as for
+// os.CreateTemp) and returns its path.
+func writeTempJSON(data interface{}, pattern string) (string, error) {
+	tmp, err := os.CreateTemp("", pattern)
 	if err != nil {
 		return "", err
 	}

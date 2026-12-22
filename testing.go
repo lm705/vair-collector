@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"sort"
@@ -25,9 +26,43 @@ import (
 var errPingCancelled = errors.New("ping cancelled")
 var errSpeedCancelled = errors.New("speed test cancelled")
 
-// err429 marks a measurement aborted by an HTTP 429 — measureSpeed uses it
-// to decide whether to try the fallback URL.
-var err429 = errors.New("HTTP 429")
+// testFileError is a speed test that ended because the test file's server
+// answered with an HTTP error. The answer came back through the tunnel, so the
+// configuration works — what failed is the file: the row says "no speed"
+// (skipped) rather than "failed". A 429 is also what measureSpeed falls back to
+// the second URL on.
+type testFileError struct{ code int }
+
+func (e testFileError) Error() string { return fmt.Sprintf("HTTP %d", e.code) }
+
+// testFileStatus returns the HTTP status a test file refused with, 0 if err is
+// not such a refusal.
+func testFileStatus(err error) int {
+	var tf testFileError
+	if errors.As(err, &tf) {
+		return tf.code
+	}
+	return 0
+}
+
+// bytesPerMB is the megabyte of "MB/s": 10^6 bytes, as in Vair (the figures
+// used to be mebibytes, 4.6% below what the column claimed).
+const bytesPerMB = 1e6
+
+// round2 trims a MB/s value to the 2 decimals the UI shows.
+func round2(f float64) float64 { return math.Round(f*100) / 100 }
+
+// pingTestBudget and speedTestBudget are how long one configuration's test may
+// take with the current settings — the engine's lifetime is built from them:
+// the engine start, the warm-up, the timed rounds and, for speed, the download
+// window, plus slack for sing-box's slower start.
+func pingTestBudget() time.Duration {
+	return startupTimeout + currentWarmupTimeout() + currentPingTimeout()*time.Duration(pingRounds) + 8*time.Second
+}
+
+func speedTestBudget() time.Duration {
+	return startupTimeout + currentWarmupTimeout() + currentPingTimeout()*time.Duration(pingRounds) + currentSpeedDuration() + 15*time.Second
+}
 
 // measurePing does a warm-up request, then pingRounds measurements and returns
 // the best (minimum) round-trip in ms. cancel (nil for single calls)
@@ -66,6 +101,11 @@ func measurePing(tr *http.Transport, cancel <-chan struct{}) (int64, error) {
 		return req, cf, done
 	}
 
+	// A bad stored URL would make NewRequest return a nil request — a crash in
+	// the middle of a bulk run. Say it instead.
+	if _, err := http.NewRequest("GET", url, nil); err != nil {
+		return -1, fmt.Errorf("ping URL: %w", err)
+	}
 	if cancelled() {
 		return -1, errPingCancelled
 	}
@@ -83,6 +123,9 @@ func measurePing(tr *http.Transport, cancel <-chan struct{}) (int64, error) {
 	}
 	io.Copy(io.Discard, w.Body)
 	w.Body.Close()
+	if err := pingAnswerRefused(w.StatusCode); err != nil {
+		return -1, fmt.Errorf("warmup: %w", err)
+	}
 
 	mc := &http.Client{Transport: tr, CheckRedirect: noRedir}
 	var best int64 = -1
@@ -111,6 +154,13 @@ func measurePing(tr *http.Transport, cancel <-chan struct{}) (int64, error) {
 		resp.Body.Close()
 		close(mdone)
 		mcf()
+		if e := pingAnswerRefused(resp.StatusCode); e != nil {
+			lastErr = e
+			if best > 0 {
+				break
+			}
+			continue
+		}
 		if best < 0 || ms < best {
 			best = ms
 		}
@@ -122,6 +172,20 @@ func measurePing(tr *http.Transport, cancel <-chan struct{}) (int64, error) {
 		return -1, fmt.Errorf("all measurements failed")
 	}
 	return best, nil
+}
+
+// pingAnswerRefused says why an answer to the ping does not count, nil when it
+// does (after Vair). A plain-http request the engine could not carry is
+// answered by the engine itself — xray with 503, sing-box with 502, on the local
+// proxy port, in a millisecond — so with an http:// ping address a config whose
+// server never answered showed alive with the fastest ping. (An https address
+// goes through CONNECT, which the engines accept before they dial, so a dead
+// server fails the handshake there instead.) A 5xx is not a round trip.
+func pingAnswerRefused(code int) error {
+	if code >= 500 {
+		return fmt.Errorf("the tunnel did not carry the request (HTTP %d)", code)
+	}
+	return nil
 }
 
 // minSpeedBytes is the floor for a "real" measurement. Some configs return
@@ -150,7 +214,10 @@ func measureSpeed(tr *http.Transport, onProgress func(float64), cancel <-chan st
 	if err == nil {
 		return mbps, nil
 	}
-	if !errors.Is(err, err429) {
+	// Retry only on an answer from the test file's server that it is rate
+	// limited. Connect errors, slow responses and cancellation are about the
+	// configuration, not the file.
+	if testFileStatus(err) != 429 {
 		return mbps, err
 	}
 	fb := currentSpeedFallbackURL()
@@ -176,11 +243,8 @@ func measureSpeedOne(tr *http.Transport, urlStr string, onProgress func(float64)
 		return 0, fmt.Errorf("connect: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == 429 {
-		return 0, fmt.Errorf("%w", err429)
-	}
 	if resp.StatusCode >= 400 {
-		return 0, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return 0, testFileError{resp.StatusCode}
 	}
 	buf := make([]byte, 64*1024)
 	var total int64
@@ -201,7 +265,7 @@ func measureSpeedOne(tr *http.Transport, urlStr string, onProgress func(float64)
 		}
 		now := time.Now()
 		if onProgress != nil && now.Sub(lastReport) >= 400*time.Millisecond && total > 0 {
-			onProgress(float64(total) / now.Sub(start).Seconds() / 1024 / 1024)
+			onProgress(round2(float64(total) / now.Sub(start).Seconds() / bytesPerMB))
 			lastReport = now
 		}
 		if rerr != nil {
@@ -219,7 +283,7 @@ func measureSpeedOne(tr *http.Transport, urlStr string, onProgress func(float64)
 	if secs < 0.001 {
 		secs = 0.001
 	}
-	return float64(total) / secs / 1024 / 1024, nil
+	return round2(float64(total) / secs / bytesPerMB), nil
 }
 
 // checkExitIP determines the real exit IP via the xray transport.
@@ -263,7 +327,23 @@ func cleanPingErr(e error) string {
 // Stage 1: Ping
 // ─────────────────────────────────────────────────────────────────────────────
 
+// testPanicked logs a test that stopped on a fault in the program rather than
+// in the configuration.
+func testPanicked(entry *ConfigEntry, what string, r interface{}) {
+	fmt.Printf("⚠  %s %s: the test stopped on an internal error: %v\n", what, entry.snap().Name, r)
+}
+
 func runPingForEntry(entry *ConfigEntry, cancel <-chan struct{}) {
+	// A fault inside one test ends that test, not the program: these run on
+	// their own goroutines, where an unrecovered panic takes the whole process.
+	defer func() {
+		if r := recover(); r != nil {
+			testPanicked(entry, "ping", r)
+			entry.mu.Lock()
+			entry.Status, entry.Delay, entry.PingErr = PingFailed, -1, "internal error"
+			entry.mu.Unlock()
+		}
+	}()
 	n, err := parseNode(entry.Raw)
 	if err != nil {
 		entry.mu.Lock()
@@ -283,8 +363,7 @@ func runPingForEntry(entry *ConfigEntry, cancel <-chan struct{}) {
 		entry.mu.Unlock()
 		return
 	}
-	ttl := startupTimeout + currentWarmupTimeout() + currentPingTimeout()*time.Duration(pingRounds) + 12*time.Second
-	if err = withEngine(n, ttl, func(tr *http.Transport) error {
+	if err = withEngine(n, pingTestBudget(), func(tr *http.Transport) error {
 		delay, e := measurePing(tr, cancel)
 		if e != nil && errors.Is(e, errPingCancelled) {
 			// Cancelled (Stop/Reload) — leave the row pending, don't mark it failed.
@@ -432,6 +511,14 @@ func runPingAll() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 func runSpeedForEntry(entry *ConfigEntry, cancel <-chan struct{}) {
+	defer func() { // see runPingForEntry
+		if r := recover(); r != nil {
+			testPanicked(entry, "speed", r)
+			entry.mu.Lock()
+			entry.SpeedStatus, entry.SpeedMBps, entry.SpeedLive, entry.SpeedErr = SpeedFailed, 0, 0, "internal error"
+			entry.mu.Unlock()
+		}
+	}()
 	n, err := parseNode(entry.Raw)
 	if err != nil {
 		entry.mu.Lock()
@@ -451,10 +538,7 @@ func runSpeedForEntry(entry *ConfigEntry, cancel <-chan struct{}) {
 		return
 	}
 
-	// TTL: startup + warmup + ping_rounds + speed_duration + slack
-	ttl := startupTimeout + currentWarmupTimeout() + currentPingTimeout()*time.Duration(pingRounds) + currentSpeedDuration() + 20*time.Second
-
-	err = withEngine(n, ttl, func(tr *http.Transport) error {
+	err = withEngine(n, speedTestBudget(), func(tr *http.Transport) error {
 		// Re-ping (warms up the tunnel AND gives a fresh delay)
 		delay, pingErr := measurePing(tr, cancel)
 		if pingErr != nil && errors.Is(pingErr, errPingCancelled) {
@@ -465,6 +549,7 @@ func runSpeedForEntry(entry *ConfigEntry, cancel <-chan struct{}) {
 		if pingErr != nil || delay < 0 {
 			entry.SpeedStatus = SpeedSkipped
 			entry.SpeedDelay = -1
+			entry.SpeedMBps = 0
 			entry.SpeedErr = "ping: " + cleanPingErr(pingErr)
 			entry.mu.Unlock()
 			app.broadcast(SSEEvent{Type: "entry_update", Payload: entry.snap()})
@@ -495,7 +580,12 @@ func runSpeedForEntry(entry *ConfigEntry, cancel <-chan struct{}) {
 		entry.mu.Lock()
 		defer entry.mu.Unlock()
 		entry.SpeedLive = 0
-		if sErr != nil {
+		if code := testFileStatus(sErr); code != 0 {
+			// The configuration answered; the test file's server refused.
+			entry.SpeedStatus = SpeedSkipped
+			entry.SpeedMBps = 0
+			entry.SpeedErr = "test file: " + sErr.Error()
+		} else if sErr != nil {
 			entry.SpeedStatus = SpeedFailed
 			entry.SpeedMBps = 0
 			entry.SpeedErr = shortErr(sErr.Error())

@@ -55,6 +55,9 @@ type AppSettings struct {
 	// VLESS → vless_alive.txt). Empty falls back to a single target using the
 	// legacy GithubFile with all protocols.
 	GithubTargets []PublishTarget `json:"github_targets,omitempty"`
+	// WebPort is the web UI port used last time — the default offered by the
+	// start-up question (port.go). 0 = the built-in 8080.
+	WebPort int `json:"web_port,omitempty"`
 }
 
 // PublishTarget maps a set of protocols to an output file (a path in the GitHub
@@ -105,7 +108,28 @@ func githubTargets() []PublishTarget {
 }
 
 // allProtocols is the full set of supported node protocols, in display order.
-var allProtocols = []string{"vless", "vmess", "trojan", "ss", "hysteria2", "tuic"}
+var allProtocols = []string{"vless", "vmess", "trojan", "ss", "hysteria2", "tuic", "anytls"}
+
+// protocolsBeforeAnyTLS is the full list as it was before AnyTLS was added. A
+// saved selection of all of them meant "everything", so AnyTLS joins it on
+// load instead of staying off unnoticed.
+var protocolsBeforeAnyTLS = []string{"vless", "vmess", "trojan", "ss", "hysteria2", "tuic"}
+
+func migrateEnabledProtocols(list []string) []string {
+	have := map[string]bool{}
+	for _, p := range list {
+		have[strings.ToLower(strings.TrimSpace(p))] = true
+	}
+	if have["anytls"] {
+		return list
+	}
+	for _, p := range protocolsBeforeAnyTLS {
+		if !have[p] {
+			return list
+		}
+	}
+	return append(list, "anytls")
+}
 
 // cleanProtocols lowercases the input and keeps only recognised protocol names.
 func cleanProtocols(in []string) []string {
@@ -179,6 +203,7 @@ func loadSettings() {
 		return
 	}
 	appSettings = loaded
+	appSettings.EnabledProtocols = migrateEnabledProtocols(appSettings.EnabledProtocols)
 	if len(appSettings.Sources) == 0 {
 		appSettings.Sources = defaultSources()
 	}
@@ -392,6 +417,20 @@ func enabledProtocolsSet() map[string]bool {
 	return set
 }
 
+// engineFile makes the path of a file that is there absolute. Go does not start
+// a program named without a folder when it is found only in the current one, so
+// "vair-collector.exe xray.exe" found the engine and then could not run it. A
+// name that is not a file here ("xray", looked up on PATH) stays as it is.
+func engineFile(bin string) string {
+	if st, err := os.Stat(bin); err != nil || st.IsDir() {
+		return bin
+	}
+	if abs, err := filepath.Abs(bin); err == nil {
+		return abs
+	}
+	return bin
+}
+
 // currentXrayBin returns the effective xray binary: the user-selected path, or
 // the startup CLI arg / auto-detected binary.
 func currentXrayBin() string {
@@ -399,7 +438,7 @@ func currentXrayBin() string {
 	p := strings.TrimSpace(appSettings.XrayPath)
 	settingsMu.RUnlock()
 	if p != "" {
-		return p
+		return engineFile(p)
 	}
 	return app.xrayBin
 }
@@ -411,7 +450,7 @@ func currentSingboxBin() string {
 	p := strings.TrimSpace(appSettings.SingboxPath)
 	settingsMu.RUnlock()
 	if p != "" {
-		return p
+		return engineFile(p)
 	}
 	return app.singboxBin
 }

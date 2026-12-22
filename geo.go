@@ -744,6 +744,10 @@ func renameShim(n *Node) *VlessParams {
 		if n.TUIC != nil {
 			p.SNI = n.TUIC.SNI
 		}
+	case KindAnyTLS:
+		if n.AnyTLS != nil {
+			p.SNI = n.AnyTLS.SNI
+		}
 	}
 	return p
 }

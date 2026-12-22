@@ -124,9 +124,14 @@ a{color:inherit;text-decoration:none}
 .sc-idx{width:28px;color:var(--dim);text-align:right;padding-right:10px!important}
 .sc-st{width:22px;text-align:center}
 .sc-repo{min-width:160px;max-width:220px}.sc-file{width:120px}.sc-grp{width:70px}
-.sc-b64{width:28px;text-align:center}.sc-fetched{width:60px;text-align:right}
+.sc-b64{width:38px;text-align:center}.sc-fetched{width:60px;text-align:right}
 .sc-alive{width:55px;text-align:right}.sc-dead{width:55px;text-align:right}
 .sc-rate{width:50px;text-align:right}.sc-avg{width:55px;text-align:right}.sc-min{width:50px;text-align:right}
+.sc-mbps{width:74px;text-align:right}.sc-s1{width:68px;text-align:right}
+/* A header wider than its column used to push the table a few pixels past the
+   panel and bring up a horizontal scrollbar: headers are cut, never overflow. */
+#src-tbl th,#sp2-src-tbl th{overflow:hidden;text-overflow:ellipsis}
+#src-body,#sp2-src-body{overflow-x:hidden}
 .repo-name{color:var(--text);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .file-name{color:var(--dim);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .src-err{color:var(--red);font-size:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -212,6 +217,7 @@ table.ctbl td{padding:4px 8px;vertical-align:middle}
 .pb-ss{color:#60a5fa;border-color:rgba(96,165,250,.4);background:rgba(96,165,250,.08)}
 .pb-hysteria2{color:#c084fc;border-color:rgba(192,132,252,.4);background:rgba(192,132,252,.08)}
 .pb-tuic{color:#22d3ee;border-color:rgba(34,211,238,.4);background:rgba(34,211,238,.08)}
+.pb-anytls{color:#fb923c;border-color:rgba(251,146,60,.4);background:rgba(251,146,60,.08)}
 .tfbar{display:flex;gap:4px;flex-wrap:wrap;align-items:center}
 .tfchip{all:unset;cursor:pointer;font-family:var(--font);font-size:8px;font-weight:700;padding:2px 7px;border-radius:3px;border:1px solid var(--border2);color:var(--dim);text-transform:uppercase;letter-spacing:.03em;white-space:nowrap}
 .tfchip:hover{color:var(--text)}
@@ -289,7 +295,9 @@ table.ctbl td{padding:4px 8px;vertical-align:middle}
 /* stat bar at bottom of table */
 .stat-row{flex-shrink:0;background:var(--bg2);border-top:1px solid var(--border);
   padding:4px 14px;display:none;align-items:center;gap:12px;font-size:9px;color:var(--dim)}
-.stat-row.vis{display:flex}
+/* Bottom stat bar removed from view (progress lives in the header + the filter
+   row). Elements stay in the DOM so their JS updaters remain null-safe. */
+.stat-row,.stat-row.vis{display:none}
 .stat-row .pv{color:var(--text);font-weight:700}
 .stat-row .pv.g{color:var(--green)}.stat-row .pv.t{color:var(--teal)}.stat-row .pv.r{color:var(--red)}
 
@@ -544,12 +552,12 @@ input[type=number]{-moz-appearance:textfield}
           <th class="sc-repo">Repository</th>
           <th class="sc-file">File</th>
           <th class="sc-grp">Group</th>
-          <th class="sc-alive"  style="text-align:right">S1 Alive</th>
+          <th class="sc-s1"     style="text-align:right">S1 Alive</th>
           <th class="sc-alive"  style="text-align:right">S2 OK</th>
           <th class="sc-dead"   style="text-align:right">S2 Fail</th>
           <th class="sc-rate"   style="text-align:right">Rate</th>
-          <th class="sc-avg"    style="text-align:right">Best MB/s</th>
-          <th class="sc-min"    style="text-align:right">Avg MB/s</th>
+          <th class="sc-mbps"   style="text-align:right">Best MB/s</th>
+          <th class="sc-mbps"   style="text-align:right">Avg MB/s</th>
         </tr></thead>
         <tbody id="sp2-src-tb"></tbody>
       </table>
@@ -629,7 +637,7 @@ input[type=number]{-moz-appearance:textfield}
     <div class="sched-card">
       <div class="scard-hdr">⚙ Engines</div>
       <div class="scard-body" style="display:flex;flex-direction:column;gap:10px">
-        <span style="font-size:9px;color:var(--dim);line-height:1.5">Select the engine binaries on your computer. <b style="color:var(--text)">xray</b> tests VLESS / VMess / Trojan / Shadowsocks; <b style="color:var(--text)">sing-box</b> adds Hysteria2 / TUIC. Empty = the binary passed on the command line / auto-detected.</span>
+        <span style="font-size:9px;color:var(--dim);line-height:1.5">Select the engine binaries on your computer. <b style="color:var(--text)">xray</b> tests VLESS / VMess / Trojan / Shadowsocks; <b style="color:var(--text)">sing-box</b> adds Hysteria2 / TUIC / AnyTLS and runs the configs xray 26 refuses (allowInsecure, VLESS / Trojan without TLS to a public address, HTTP/2 transport, old Shadowsocks ciphers and plugins). Empty = the binary passed on the command line / auto-detected. Get the tested versions with <code>download-engines.ps1</code>.</span>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span class="sched-lbl" style="margin-bottom:0;width:80px;flex-shrink:0">xray</span>
           <span id="engine-xray-status" style="font-size:10px;color:var(--dim);flex:1;min-width:120px">…</span>
@@ -862,8 +870,7 @@ input[type=number]{-moz-appearance:textfield}
       </div>
       <div class="scard-body" style="display:flex;flex-direction:column;gap:10px">
         <div id="src-group-tabs" style="display:flex;gap:4px;flex-wrap:wrap"></div>
-        <div id="src-files" style="display:none;flex-direction:column;gap:4px"></div>
-        <div id="src-list" style="display:flex;flex-direction:column;gap:0;max-height:280px;overflow-y:auto"></div>
+        <div id="src-list" style="display:flex;flex-direction:column;gap:0;max-height:340px;overflow-y:auto"></div>
         <div style="display:flex;gap:6px;align-items:flex-start;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:10px">
           <textarea class="sched-in" id="src-add-urls" rows="2" placeholder="https://…/vless.txt&#10;one URL per line — paste several to add them all" style="flex:1;min-width:240px;width:auto;text-align:left;resize:vertical;line-height:1.5"></textarea>
           <input class="sched-in" id="src-add-group" type="text" placeholder="group" style="width:90px;text-align:left">
@@ -1157,7 +1164,7 @@ function onPingProgress(p) {
   document.getElementById('psr-elapsed').textContent = fmtMs(p.elapsed);
   const testable = window._pingTestable || p.total || 1;
   document.getElementById('prog-txt').textContent =
-    'Pinging: ' + p.done + '/' + testable + ' · alive: ' + p.alive + ' · ' + fmtMs(p.elapsed);
+    'Pinging: ' + p.done + '/' + testable + ' · ' + fmtMs(p.elapsed);
 }
 
 function onPingDone(p) {
@@ -1221,7 +1228,7 @@ function onSpeedProgress(p) {
   document.getElementById('ssr-elapsed').textContent = fmtMs(p.elapsed);
   updateSpeedStats();
   document.getElementById('sp-prog-txt').textContent =
-    'Speed: '+p.done+'/'+p.total+' · ok: '+p.ok+' · '+fmtMs(p.elapsed);
+    'Speed: '+p.done+'/'+p.total+' · '+fmtMs(p.elapsed);
 }
 
 function onSpeedDone(p) {
@@ -1235,7 +1242,7 @@ function onSpeedDone(p) {
   rebuildSpeedTable();
   updateSp2SrcPanel();
   document.getElementById('sp-prog-txt').textContent =
-    'Done · ok: '+p.ok+'/'+p.total+' · '+fmtMs(p.elapsed);
+    'Done · '+p.done+'/'+p.total+' · '+fmtMs(p.elapsed);
   document.getElementById('tab2-cnt').textContent = p.ok;
 }
 
@@ -1459,8 +1466,8 @@ function setSort(m) {
 }
 
 // ── Protocol (type) badge + shared multi-select type filter ─────────────────
-const PROTO_SHORT = { vless:'VLESS', vmess:'VMess', trojan:'Trojan', ss:'SS', hysteria2:'HY2', tuic:'TUIC' };
-const TYPE_FILTER_PROTOS = ['vless','vmess','trojan','ss','hysteria2','tuic'];
+const PROTO_SHORT = { vless:'VLESS', vmess:'VMess', trojan:'Trojan', ss:'SS', hysteria2:'HY2', tuic:'TUIC', anytls:'AnyTLS' };
+const TYPE_FILTER_PROTOS = ['vless','vmess','trojan','ss','hysteria2','tuic','anytls'];
 let protoFilter = new Set(); // empty = all protocols shown
 
 function protoBadge(proto) {
@@ -1554,8 +1561,13 @@ function tableCols(tb){
 
 function rebuildTable() {
   s1Sorted = sortList(getFilteredList());
-  document.getElementById('prog-txt').textContent =
-    filterText||filterSrcIdx!==null||protoFilter.size ? s1Sorted.length+'/'+Object.keys(entries).length+' shown' : '';
+  // While a ping test runs, onPingProgress owns prog-txt ("Pinging m/n · alive x").
+  // Don't overwrite it here (the debounced live re-sort calls rebuildTable
+  // repeatedly, which otherwise makes that counter flicker).
+  if (!pingRunning) {
+    document.getElementById('prog-txt').textContent =
+      filterText||filterSrcIdx!==null||protoFilter.size ? s1Sorted.length+'/'+Object.keys(entries).length+' shown' : '';
+  }
   s1Win = { start: 0, end: 0 };
   renderS1Rows();
 }
@@ -1724,11 +1736,14 @@ function getSpeedList() {
 }
 
 function speedRank(e) {
-  // Same ranking as Vair: speed-OK on top, then every other ping-alive config,
-  // then the rest. The comparator orders within rank 0 by speed, rank 1 by ping.
-  if (e.speed_status==='ok' && e.speed_mbps>0) return 0;
-  if (e.status==='ok' && e.delay>0) return 1;
-  return 2;
+  // Mirror the Stage-1 order: speed-OK (fastest first) → currently testing →
+  // failed/skipped → still pending. The comparator orders rank 0 by speed,
+  // rank 1 by ping, the rest by index.
+  const ss = e.speed_status || '';
+  if (ss === 'ok' && e.speed_mbps > 0) return 0;
+  if (ss === 'testing' || ss === 'reping') return 1;
+  if (ss === 'failed' || ss === 'skipped') return 2;
+  return 3;
 }
 
 // ── Virtual scroll (Stage 2) ───────────────────────────────────────────────
@@ -1971,12 +1986,12 @@ function updateSp2SrcPanel() {
       '<td class="sc-repo"><div class="repo-name" title="'+x(s.repo)+'">'+x(repoShort)+'</div></td>'+
       '<td class="sc-file"><div class="file-name">'+x(fileShort)+'</div></td>'+
       '<td class="sc-grp"><span class="gbadge '+x(s.group||'')+'">'+x(s.group||'')+'</span></td>'+
-      '<td class="sc-alive" style="text-align:right;color:var(--green)">'+(st.s1alive||'—')+'</td>'+
+      '<td class="sc-s1"    style="text-align:right;color:var(--green)">'+(st.s1alive||'—')+'</td>'+
       '<td class="sc-alive" style="text-align:right;color:'+(st.s2ok>0?'var(--teal)':'var(--dim)')+'">'+( st.s2ok>0?st.s2ok:'—')+'</td>'+
       '<td class="sc-dead"  style="text-align:right;color:'+(st.s2fail>0?'var(--red)':'var(--dim)')+'">'+( st.s2fail>0?st.s2fail:'—')+'</td>'+
       '<td class="sc-rate"  style="text-align:right;color:var(--text)">'+rate+'</td>'+
-      '<td class="sc-avg"   style="text-align:right;color:#f0abfc">'+(st.best>=0?st.best.toFixed(2):'—')+'</td>'+
-      '<td class="sc-min"   style="text-align:right;color:var(--teal)">'+(st.avg>0?st.avg.toFixed(2):'—')+'</td>';
+      '<td class="sc-mbps"  style="text-align:right;color:#f0abfc">'+(st.best>=0?st.best.toFixed(2):'—')+'</td>'+
+      '<td class="sc-mbps"  style="text-align:right;color:var(--teal)">'+(st.avg>0?st.avg.toFixed(2):'—')+'</td>';
     tb.appendChild(tr);
   });
 
@@ -1992,8 +2007,8 @@ let schedGithub    = false;  // false = no publish
 let schedSaveFile  = false;  // false = no local file save
 let schedRename    = true;   // GeoIP config renaming (default on)
 let protoEnabled   = {};     // protocol name -> enabled (which configs to load/test)
-let allProtocols   = ['vless','vmess','trojan','ss','hysteria2','tuic'];
-let singboxAvailable = false; // whether Hysteria2 / TUIC can be tested
+let allProtocols   = ['vless','vmess','trojan','ss','hysteria2','tuic','anytls'];
+let singboxAvailable = false; // whether Hysteria2 / TUIC / AnyTLS can be tested
 let schedLoading   = false;  // suppress persistence while populating from settings
 
 function setSchedMode(m, save) {
@@ -2093,6 +2108,7 @@ function clearGeoDB(kind) {
 
 // ── Engines (xray / sing-box) location picker ───────────────────────────────
 function refreshEngineStatus(s) {
+  const vers = s.engine_versions || {};
   ['xray','singbox'].forEach(kind => {
     const eff = (s[kind + '_effective'] || '').trim();
     const override = (s[kind + '_path'] || '').trim();
@@ -2106,7 +2122,10 @@ function refreshEngineStatus(s) {
         const mark = found ? '<span style="color:var(--green)">✓</span>'
                            : '<span style="color:var(--red)">✕ not found</span>';
         const auto = override ? '' : ' <span style="color:var(--dim)">(auto)</span>';
-        st.innerHTML = mark + ' <span style="color:var(--dim)">' + esc(eff) + '</span>' + auto;
+        const v = vers[kind] || '', note = vers[kind + '_note'] || '';
+        const ver = v ? ' <span style="color:var(--text)">v' + esc(v) + '</span>' : '';
+        const warn = note ? ' <span style="color:var(--orange)" title="' + esc(note) + '">⚠ ' + esc(note) + '</span>' : '';
+        st.innerHTML = mark + ver + ' <span style="color:var(--dim)">' + esc(eff) + '</span>' + auto + warn;
       }
     }
     if (clr) clr.style.display = override ? '' : 'none';
@@ -2143,9 +2162,9 @@ function clearEngine(kind) {
 }
 
 // ── Protocols to load & test (multi-select) ─────────────────────────────────
-const PROTO_LABELS = { vless:'VLESS', vmess:'VMess', trojan:'Trojan', ss:'Shadowsocks', hysteria2:'Hysteria2', tuic:'TUIC' };
+const PROTO_LABELS = { vless:'VLESS', vmess:'VMess', trojan:'Trojan', ss:'Shadowsocks', hysteria2:'Hysteria2', tuic:'TUIC', anytls:'AnyTLS' };
 // Protocols that require the sing-box engine (disabled when it isn't available).
-const PROTO_NEEDS_SINGBOX = { hysteria2:true, tuic:true };
+const PROTO_NEEDS_SINGBOX = { hysteria2:true, tuic:true, anytls:true };
 
 function renderProtocols() {
   const box = document.getElementById('sched-protocols');
@@ -2172,7 +2191,7 @@ function renderProtocols() {
   if (note) {
     note.textContent = singboxAvailable
       ? 'Only the selected protocols are fetched and tested.'
-      : 'Hysteria2 / TUIC need sing-box (start with: vair-collector.exe xray.exe sing-box.exe).';
+      : 'Hysteria2 / TUIC / AnyTLS need sing-box (start with: vair-collector.exe xray.exe sing-box.exe).';
   }
 }
 
@@ -2755,123 +2774,149 @@ function srcRowSelect(i, e) {
   renderSources();
 }
 
+// fileGroupHeader builds the header shown above each imported file's sources:
+// the filename, its source count, and re-read / remove actions.
+function fileGroupHeader(f, count) {
+  const h = document.createElement('div');
+  h.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:11px;padding:5px 6px;background:var(--bg2);border-bottom:1px solid var(--border)';
+  h.innerHTML =
+    '<span title="'+esc(f)+'" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700">📄 '+esc(fileBase(f))+'</span>'+
+    '<span style="color:var(--accent);flex-shrink:0">'+count+' source'+(count>1?'s':'')+'</span>';
+  const reread = document.createElement('button'); reread.className='btn ghost'; reread.textContent='↻'; reread.title='Re-read this file from disk'; reread.style.cssText='flex-shrink:0;padding:2px 8px'; reread.onclick=()=>importSourceFile(f,false);
+  const rm = document.createElement('button'); rm.className='btn ghost'; rm.textContent='✕'; rm.title='Remove this file’s sources'; rm.style.cssText='flex-shrink:0;padding:2px 8px'; rm.onclick=()=>removeSourceFile(f);
+  h.appendChild(reread); h.appendChild(rm);
+  return h;
+}
+function sectionHeader(text) {
+  const h = document.createElement('div');
+  h.style.cssText = 'font-size:9px;color:var(--dim);text-transform:uppercase;letter-spacing:.05em;padding:7px 6px 3px;border-bottom:1px solid var(--border)';
+  h.textContent = text;
+  return h;
+}
+
+// appendSourceRow builds one fully-interactive source row (select / drag / edit /
+// toggle / context menu) for real index i and appends it to box.
+function appendSourceRow(box, s, i, shown) {
+  const off = !!s.disabled;
+  const grp = (s.group || '').trim();
+  const row = document.createElement('div');
+  row.className = 'src-row' + (srcSelected.has(i) ? ' selected' : '');
+  row.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:11px;padding:4px 6px;border-bottom:1px solid var(--border)'+(off?';opacity:.45':'');
+
+  if (i === srcEditIdx) {
+    row.innerHTML =
+      '<span style="color:var(--dim);width:24px;flex-shrink:0;text-align:right">'+shown+'</span>'+
+      '<input class="sched-in" id="src-edit-url" value="'+esc(s.url)+'" style="flex:1;min-width:0;width:auto;text-align:left">'+
+      '<input class="sched-in" id="src-edit-group" value="'+esc(s.group||'')+'" placeholder="group" style="width:90px;text-align:left">'+
+      '<button class="btn teal" style="flex-shrink:0;padding:2px 8px" onclick="saveEditSource('+i+')" title="Save">✓</button>'+
+      '<button class="btn ghost" style="flex-shrink:0;padding:2px 8px" onclick="cancelEditSource()" title="Cancel">✕</button>';
+    box.appendChild(row);
+    const keys = e => { if (e.key === 'Enter') saveEditSource(i); else if (e.key === 'Escape') cancelEditSource(); };
+    row.querySelector('#src-edit-url').addEventListener('keydown', keys);
+    row.querySelector('#src-edit-group').addEventListener('keydown', keys);
+    row.querySelector('#src-edit-url').focus();
+    return;
+  }
+
+  const urlStyle = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'+(off?';text-decoration:line-through':'');
+  const isLocal = !/^https?:\/\//i.test((s.url||'').trim());
+  row.innerHTML =
+    '<span style="color:var(--dim);width:24px;flex-shrink:0;text-align:right">'+shown+'</span>'+
+    '<button class="btn '+(off?'ghost':'teal')+'" style="flex-shrink:0;padding:2px 0;width:40px;justify-content:center" onclick="toggleSource('+i+')" title="'+(off?'Enable — include in tests':'Disable — exclude from tests (like commenting it out)')+'">'+(off?'off':'on')+'</button>'+
+    (isLocal ? '<span title="Local file (read from disk each run)" style="flex-shrink:0">📄</span>' : '')+
+    '<span style="'+urlStyle+'" title="'+esc(s.url)+'">'+esc(s.url)+'</span>'+
+    (grp ? '<span class="gbadge '+esc(grp)+'" style="flex-shrink:0;font-size:10px;padding:2px 8px;display:inline-flex;align-items:center">'+esc(grp)+'</span>' : '');
+  box.appendChild(row);
+
+  row.onclick = ev => { if (ev.target.closest('button')) return; srcRowSelect(i, ev); };
+  row.ondblclick = ev => { if (ev.target.closest('button')) return; editSource(i); };
+  row.oncontextmenu = ev => {
+    ev.preventDefault();
+    if (!srcSelected.has(i)) {
+      srcSelected.clear(); srcSelected.add(i); srcSelAnchor = i;
+      box.querySelectorAll('.src-row.selected').forEach(r => r.classList.remove('selected'));
+      row.classList.add('selected');
+    }
+    showSrcMenu(ev, i);
+  };
+
+  row.draggable = true;
+  row.addEventListener('dragstart', e => {
+    if (!srcSelected.has(i)) {
+      srcSelected.clear(); srcSelected.add(i); srcSelAnchor = i;
+      box.querySelectorAll('.src-row.selected').forEach(r => r.classList.remove('selected'));
+      row.classList.add('selected');
+    }
+    srcDragIdx = i;
+    row.style.opacity = '.35';
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', ''); } catch(_) {}
+  });
+  row.addEventListener('dragend', () => { srcDragIdx = null; row.style.opacity = ''; renderSources(); });
+  row.addEventListener('dragover', e => {
+    if (srcDragIdx === null) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = 'move'; row.classList.add('drag-over');
+  });
+  row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
+  row.addEventListener('drop', e => {
+    e.preventDefault();
+    row.classList.remove('drag-over');
+    if (srcDragIdx === null || srcSelected.has(i)) return;
+    const moving = [...srcSelected].sort((a,b) => a-b);
+    const items = moving.map(k => sourcesList[k]);
+    for (let k = moving.length-1; k >= 0; k--) sourcesList.splice(moving[k], 1);
+    const to = i - moving.filter(k => k < i).length;
+    sourcesList.splice(to, 0, ...items);
+    srcSelected = new Set(items.map((_,n) => to + n));
+    srcSelAnchor = to;
+    srcDragIdx = null;
+    renderSources();
+    saveSources();
+  });
+}
+
+// renderSources groups the list by source-file: each imported file shows a
+// header + its (fully editable / draggable) sources, and manually-added sources
+// come last. Real indices are used for all row actions.
 function renderSources() {
   renderSourceGroups();
-  renderSourceFiles();
   const box = document.getElementById('src-list');
   if (!box) return;
   box.innerHTML = '';
   let active = 0, shown = 0;
-  sourcesList.forEach((s,i) => {
-    // File-imported sources are shown separately (Imported files section above),
-    // not in this manual list.
-    if ((s.file || '').trim()) return;
-    const off = !!s.disabled;
-    if (!off) active++;
+
+  // Partition into file groups (first-seen order) + manual sources.
+  const fileOrder = [], fileIdx = new Map(), manual = [];
+  sourcesList.forEach((s, i) => {
+    if (!s.disabled) active++;
+    const f = (s.file || '').trim();
+    if (f) { if (!fileIdx.has(f)) { fileIdx.set(f, []); fileOrder.push(f); } fileIdx.get(f).push(i); }
+    else manual.push(i);
+  });
+
+  // File groups: header + rows (not affected by the group-tab filter).
+  fileOrder.forEach(f => {
+    const idxs = fileIdx.get(f);
+    box.appendChild(fileGroupHeader(f, idxs.length));
+    idxs.forEach(i => { shown++; appendSourceRow(box, sourcesList[i], i, shown); });
+  });
+
+  // Manual sources (respect the group-tab filter).
+  if (fileOrder.length && manual.length) box.appendChild(sectionHeader('Manually added'));
+  manual.forEach(i => {
+    const s = sourcesList[i];
     const grp = (s.group || '').trim();
-    // Group filter — keep the real index i for all row actions.
     if (srcGroupFilter === '__none') { if (grp) return; }
     else if (srcGroupFilter !== null && grp !== srcGroupFilter) return;
     shown++;
-    const row = document.createElement('div');
-    row.className = 'src-row' + (srcSelected.has(i) ? ' selected' : '');
-    row.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:11px;padding:4px 6px;border-bottom:1px solid var(--border)'+(off?';opacity:.45':'');
-
-    if (i === srcEditIdx) {
-      // Inline edit mode: URL + group inputs, save/cancel.
-      row.innerHTML =
-        '<span style="color:var(--dim);width:24px;flex-shrink:0;text-align:right">'+shown+'</span>'+
-        '<input class="sched-in" id="src-edit-url" value="'+esc(s.url)+'" style="flex:1;min-width:0;width:auto;text-align:left">'+
-        '<input class="sched-in" id="src-edit-group" value="'+esc(s.group||'')+'" placeholder="group" style="width:90px;text-align:left">'+
-        '<button class="btn teal" style="flex-shrink:0;padding:2px 8px" onclick="saveEditSource('+i+')" title="Save">✓</button>'+
-        '<button class="btn ghost" style="flex-shrink:0;padding:2px 8px" onclick="cancelEditSource()" title="Cancel">✕</button>';
-      box.appendChild(row);
-      const keys = e => { if (e.key === 'Enter') saveEditSource(i); else if (e.key === 'Escape') cancelEditSource(); };
-      row.querySelector('#src-edit-url').addEventListener('keydown', keys);
-      row.querySelector('#src-edit-group').addEventListener('keydown', keys);
-      const ed = row.querySelector('#src-edit-url');
-      ed.focus();
-      return;
-    }
-
-    const urlStyle = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'+(off?';text-decoration:line-through':'');
-    const isFile = !/^https?:\/\//i.test((s.url||'').trim());
-    row.innerHTML =
-      '<span style="color:var(--dim);width:24px;flex-shrink:0;text-align:right">'+shown+'</span>'+
-      '<button class="btn '+(off?'ghost':'teal')+'" style="flex-shrink:0;padding:2px 0;width:40px;justify-content:center" onclick="toggleSource('+i+')" title="'+(off?'Enable — include in tests':'Disable — exclude from tests (like commenting it out)')+'">'+(off?'off':'on')+'</button>'+
-      (isFile ? '<span title="Local file (read from disk each run)" style="flex-shrink:0">📄</span>' : '')+
-      '<span style="'+urlStyle+'" title="'+esc(s.url)+'">'+esc(s.url)+'</span>'+
-      (grp ? '<span class="gbadge '+esc(grp)+'" style="flex-shrink:0;font-size:10px;padding:2px 8px;display:inline-flex;align-items:center">'+esc(grp)+'</span>' : '');
-    box.appendChild(row);
-
-    // LMB: select (Ctrl/Shift multi). Double-click: inline edit.
-    row.onclick = ev => {
-      if (ev.target.closest('button')) return; // ON/OFF keeps its own handler
-      srcRowSelect(i, ev);
-    };
-    row.ondblclick = ev => {
-      if (ev.target.closest('button')) return;
-      editSource(i);
-    };
-    // RMB: context menu (select the row first if it isn't selected — like Vair).
-    row.oncontextmenu = ev => {
-      ev.preventDefault();
-      if (!srcSelected.has(i)) {
-        srcSelected.clear(); srcSelected.add(i); srcSelAnchor = i;
-        box.querySelectorAll('.src-row.selected').forEach(r => r.classList.remove('selected'));
-        row.classList.add('selected');
-      }
-      showSrcMenu(ev, i);
-    };
-
-    // LMB hold + drag moves the row — the whole selection moves together when
-    // the dragged row is part of it.
-    row.draggable = true;
-    row.addEventListener('dragstart', e => {
-      if (!srcSelected.has(i)) {
-        // Select just this row without a re-render (a rebuild would kill the drag).
-        srcSelected.clear(); srcSelected.add(i); srcSelAnchor = i;
-        box.querySelectorAll('.src-row.selected').forEach(r => r.classList.remove('selected'));
-        row.classList.add('selected');
-      }
-      srcDragIdx = i;
-      row.style.opacity = '.35';
-      e.dataTransfer.effectAllowed = 'move';
-      try { e.dataTransfer.setData('text/plain', ''); } catch(_) {}
-    });
-    row.addEventListener('dragend', () => {
-      srcDragIdx = null; row.style.opacity = '';
-      renderSources();
-    });
-    row.addEventListener('dragover', e => {
-      if (srcDragIdx === null) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      row.classList.add('drag-over');
-    });
-    row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
-    row.addEventListener('drop', e => {
-      e.preventDefault();
-      row.classList.remove('drag-over');
-      if (srcDragIdx === null || srcSelected.has(i)) return; // dropping onto the selection = no-op
-      const moving = [...srcSelected].sort((a,b) => a-b);
-      const items = moving.map(k => sourcesList[k]);
-      for (let k = moving.length-1; k >= 0; k--) sourcesList.splice(moving[k], 1);
-      const to = i - moving.filter(k => k < i).length; // insert before the drop target
-      sourcesList.splice(to, 0, ...items);
-      srcSelected = new Set(items.map((_,n) => to + n)); // keep the moved block selected
-      srcSelAnchor = to;
-      srcDragIdx = null;
-      renderSources();
-      saveSources();
-    });
+    appendSourceRow(box, s, i, shown);
   });
+
   const lbl = document.getElementById('src-count-lbl');
   if (lbl) {
-    const manualTotal = sourcesList.filter(s => !(s.file||'').trim()).length;
-    const fromFiles = sourcesList.length - manualTotal;
-    lbl.textContent = active + '/' + manualTotal + ' active' +
-      (fromFiles ? ' · ' + fromFiles + ' from file(s)' : '');
+    const fromFiles = fileOrder.reduce((n,f) => n + fileIdx.get(f).length, 0);
+    lbl.textContent = active + '/' + sourcesList.length + ' active' +
+      (fromFiles ? ' · ' + fromFiles + ' from ' + fileOrder.length + ' file(s)' : '');
   }
 }
 
@@ -3011,30 +3056,6 @@ function importSourceFile(path, quiet) {
 function removeSourceFile(path) {
   sourcesList = sourcesList.filter(s => (s.file || '') !== path);
   renderSources(); saveSources();
-}
-
-// renderSourceFiles lists the imported source-list files with a per-file source
-// count and re-read / remove actions.
-function renderSourceFiles() {
-  const box = document.getElementById('src-files');
-  if (!box) return;
-  const counts = {};
-  sourcesList.forEach(s => { const f=(s.file||'').trim(); if (f) counts[f]=(counts[f]||0)+1; });
-  const files = Object.keys(counts);
-  if (!files.length) { box.style.display='none'; box.innerHTML=''; return; }
-  box.style.display='flex';
-  box.innerHTML = '<div style="font-size:9px;color:var(--dim);text-transform:uppercase;letter-spacing:.05em">Imported files</div>';
-  files.forEach(f => {
-    const row = document.createElement('div');
-    row.style.cssText='display:flex;align-items:center;gap:8px;font-size:11px;padding:3px 6px;background:var(--bg2);border:1px solid var(--border);border-radius:3px';
-    row.innerHTML =
-      '<span title="'+esc(f)+'" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📄 '+esc(fileBase(f))+'</span>'+
-      '<span style="color:var(--accent);flex-shrink:0">'+counts[f]+' source'+(counts[f]>1?'s':'')+'</span>';
-    const reread=document.createElement('button'); reread.className='btn ghost'; reread.textContent='↻'; reread.title='Re-read this file from disk'; reread.style.cssText='flex-shrink:0;padding:2px 8px'; reread.onclick=()=>importSourceFile(f,false);
-    const rm=document.createElement('button'); rm.className='btn ghost'; rm.textContent='✕'; rm.title='Remove this file’s sources'; rm.style.cssText='flex-shrink:0;padding:2px 8px'; rm.onclick=()=>removeSourceFile(f);
-    row.appendChild(reread); row.appendChild(rm);
-    box.appendChild(row);
-  });
 }
 
 function editSource(i) { srcEditIdx = i; renderSources(); const el = document.getElementById('src-edit-url'); if (el) el.focus(); }
