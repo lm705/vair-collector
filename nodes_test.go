@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -384,6 +385,9 @@ func testLinks(t *testing.T, xray string) []string {
 		"ss://" + ss("aes-256-gcm") + "@1.2.3.4:8388/?plugin=v2ray-plugin%3Btls%3Bhost%3Da.com#ss-v2ray-plugin",
 		"hysteria2://pw@1.2.3.4:443?sni=a.com&insecure=1&obfs=salamander&obfs-password=o#hy2",
 		"hy2://pw@example.com:443#hy2-domain",
+		"hy2://pw@1.2.3.4:443,20000-30000/?sni=a.com&up=20&down=100%20Mbps#hy2-hopping",
+		"hysteria://1.2.3.4:443?auth=a&peer=a.com&upmbps=30&downmbps=200&obfs=xplus&obfsParam=ob&mport=20000-30000#hy1",
+		"ss://" + ss("aes-256-gcm") + "@1.2.3.4:443/?plugin=shadow-tls%3Bhost%3Da.com%3Bpassword%3Dp%3Bversion%3D3#ss-shadowtls",
 		"tuic://" + u + ":pw@1.2.3.4:443?congestion_control=bbr&udp_relay_mode=native&alpn=h3&sni=a.com#tuic",
 		"anytls://letmein@example.com/?sni=real.example.com#anytls",
 		"anytls://pw@1.2.3.4:8443/?sni=a.com&insecure=1&fp=firefox&alpn=h2,http/1.1#anytls-fp",
@@ -541,6 +545,12 @@ func TestEndToEnd(t *testing.T) {
 	}, ports...)
 
 	pH2, pHy, pSS, pAny := freePort(t), freePort(t), freePort(t), freePort(t)
+	pHy1, pQUIC, pST, pSTin := freePort(t), freePort(t), freePort(t), freePort(t)
+	// The site whose handshake a ShadowTLS connection borrows (TLS 1.3).
+	site := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer site.Close()
+	siteHost, sitePortS, _ := net.SplitHostPort(site.Listener.Addr().String())
+	sitePort, _ := strconv.Atoi(sitePortS)
 	sbTLS := map[string]interface{}{"enabled": true, "server_name": "test.local", "certificate_path": certFile, "key_path": keyFile}
 	startServer(t, singbox, []string{"run", "--disable-color", "-c"}, map[string]interface{}{
 		"log": map[string]interface{}{"level": "warn"},
@@ -556,9 +566,22 @@ func TestEndToEnd(t *testing.T) {
 				"method": "2022-blake3-aes-128-gcm", "password": "AAAAAAAAAAAAAAAAAAAAAA=="},
 			map[string]interface{}{"type": "anytls", "listen": "127.0.0.1", "listen_port": pAny,
 				"users": []interface{}{map[string]interface{}{"name": "u", "password": "any-pass"}}, "tls": sbTLS},
+			map[string]interface{}{"type": "hysteria", "listen": "127.0.0.1", "listen_port": pHy1,
+				"up_mbps": 100, "down_mbps": 100, "obfs": "ob",
+				"users": []interface{}{map[string]interface{}{"name": "u", "auth_str": "s3cret"}},
+				"tls":   map[string]interface{}{"enabled": true, "alpn": []string{"hysteria"}, "certificate_path": certFile, "key_path": keyFile}},
+			map[string]interface{}{"type": "vless", "listen": "127.0.0.1", "listen_port": pQUIC,
+				"users": []interface{}{map[string]interface{}{"uuid": testUUID}}, "tls": sbTLS,
+				"transport": map[string]interface{}{"type": "quic"}},
+			map[string]interface{}{"type": "shadowtls", "listen": "127.0.0.1", "listen_port": pST, "version": 3,
+				"users":     []interface{}{map[string]interface{}{"name": "u", "password": "stpw"}},
+				"handshake": map[string]interface{}{"server": siteHost, "server_port": sitePort},
+				"detour":    "ss-in"},
+			map[string]interface{}{"type": "shadowsocks", "tag": "ss-in", "listen": "127.0.0.1", "listen_port": pSTin,
+				"method": "2022-blake3-aes-128-gcm", "password": "AAAAAAAAAAAAAAAAAAAAAA=="},
 		},
 		"outbounds": []interface{}{map[string]interface{}{"type": "direct"}},
-	}, pH2, pSS, pAny)
+	}, pH2, pSS, pAny, pST)
 
 	itoa := strconv.Itoa
 	u := testUUID
@@ -574,6 +597,9 @@ func TestEndToEnd(t *testing.T) {
 		{"hysteria2 salamander on sing-box", "hy2://hy@127.0.0.1:" + itoa(pHy) + "?sni=test.local&insecure=1&obfs=salamander&obfs-password=ob", engineSingbox},
 		{"ss2022 on xray", "ss://" + base64.RawURLEncoding.EncodeToString([]byte("2022-blake3-aes-128-gcm:AAAAAAAAAAAAAAAAAAAAAA==")) + "@127.0.0.1:" + itoa(pSS), engineXray},
 		{"anytls on sing-box", "anytls://any-pass@127.0.0.1:" + itoa(pAny) + "/?sni=test.local&insecure=1", engineSingbox},
+		{"hysteria v1 on sing-box", "hysteria://127.0.0.1:" + itoa(pHy1) + "?auth=s3cret&peer=test.local&insecure=1&upmbps=50&downmbps=50&obfs=xplus&obfsParam=ob", engineSingbox},
+		{"hysteria2 with a speed and hopping", "hy2://hy@127.0.0.1:" + itoa(pHy) + "?sni=test.local&insecure=1&obfs=salamander&obfs-password=ob&up=50&down=50&mport=" + itoa(pHy), engineSingbox},
+		{"vless quic on sing-box", "vless://" + u + "@127.0.0.1:" + itoa(pQUIC) + "?type=quic&security=tls&sni=test.local&allowInsecure=1", engineSingbox},
 	}
 	if enc != "" {
 		cases = append(cases, struct{ name, raw, engine string }{"vless encryption on xray",
@@ -599,6 +625,23 @@ func TestEndToEnd(t *testing.T) {
 			t.Fatalf("ping failed: %v", err)
 		}
 	})
+	for name, works := range map[string]bool{"stpw": true, "nope": false} {
+		t.Run("shadowtls, password "+name, func(t *testing.T) {
+			port := freePort(t)
+			cfg := buildSingboxTestConfig(mustParse(t, shadowTLSLink(pST, "shadow-tls;host=example.com;password="+name+";version=3")), port)
+			// The test site's certificate is its own; a real camouflage site's
+			// is not, and is checked.
+			cfg["outbounds"].([]interface{})[2].(map[string]interface{})["tls"].(map[string]interface{})["insecure"] = true
+			err := runEngine(engineSingbox, singbox, []string{"run", "--disable-color", "-c"}, cfg, port, singboxStartupTimeout, pingTestBudget(),
+				func(tr *http.Transport) error {
+					_, e := measurePing(tr, nil)
+					return e
+				})
+			if (err == nil) != works {
+				t.Fatalf("ping: %v", err)
+			}
+		})
+	}
 	// What must NOT ping: a wrong AnyTLS password, and a server that isn't
 	// there at all — with an http:// ping address the engine itself answers
 	// (xray 503, sing-box 502), which used to count as a round trip.

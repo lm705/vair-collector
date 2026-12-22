@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -231,85 +229,22 @@ func handleScheduleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleExportPing(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	app.mu.RLock()
-	entries := make([]*ConfigEntry, len(app.entries))
-	copy(entries, app.entries)
-	app.mu.RUnlock()
-
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="vless_ping_ok.txt"`)
-
-	type namedLine struct{ renamed, name string }
-	var lines []namedLine
-	for _, e := range entries {
-		snap := e.snap()
-		if snap.Status == PingOK && snap.Delay > 0 {
-			r := geoRenameRaw(snap.Raw, snap.ExitIP, isSrcCIDR(snap.SrcIdx))
-			n := r
-			if idx := strings.LastIndex(r, "#"); idx >= 0 {
-				n = urlDecode(r[idx+1:])
-			}
-			lines = append(lines, namedLine{r, n})
-		}
-	}
-	sort.SliceStable(lines, func(i, j int) bool {
-		iRU := strings.Contains(lines[i].name, "Russia")
-		jRU := strings.Contains(lines[j].name, "Russia")
-		if iRU != jRU {
-			return !iRU
-		}
-		return lines[i].name < lines[j].name
-	})
-	bw := bufio.NewWriter(w)
-	for _, l := range lines {
-		fmt.Fprintln(bw, l.renamed)
-	}
-	bw.Flush()
+	ents, srcs := liveResults()
+	writeExport(w, "vless_ping_ok.txt", namedForOutput(passedTests(ents, 0, nil), srcs))
 }
 
 func handleExportSpeed(w http.ResponseWriter, r *http.Request) {
+	ents, srcs := liveResults()
+	// Any measured speed counts.
+	writeExport(w, "vless_speed_ok.txt", namedForOutput(passedTests(ents, 1e-9, nil), srcs))
+}
+
+// writeExport sends the links as a file to save.
+func writeExport(w http.ResponseWriter, name string, list []outConfig) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	app.mu.RLock()
-	entries := make([]*ConfigEntry, len(app.entries))
-	copy(entries, app.entries)
-	app.mu.RUnlock()
-
-	// Only those with SpeedOK
-	var ok []ConfigEntry
-	for _, e := range entries {
-		snap := e.snap()
-		if snap.SpeedStatus == SpeedOK && snap.SpeedMBps > 0 {
-			ok = append(ok, snap)
-		}
-	}
-
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="vless_speed_ok.txt"`)
-
-	type namedLine struct{ renamed, name string }
-	var lines []namedLine
-	for _, e := range ok {
-		r := geoRenameRaw(e.Raw, e.ExitIP, isSrcCIDR(e.SrcIdx))
-		n := r
-		if idx := strings.LastIndex(r, "#"); idx >= 0 {
-			n = urlDecode(r[idx+1:])
-		}
-		lines = append(lines, namedLine{r, n})
-	}
-	sort.SliceStable(lines, func(i, j int) bool {
-		iRU := strings.Contains(lines[i].name, "Russia")
-		jRU := strings.Contains(lines[j].name, "Russia")
-		if iRU != jRU {
-			return !iRU
-		}
-		return lines[i].name < lines[j].name
-	})
-	bw := bufio.NewWriter(w)
-	for _, l := range lines {
-		fmt.Fprintln(bw, l.renamed)
-	}
-	bw.Flush()
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	io.WriteString(w, linksText(list))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -353,7 +288,7 @@ func handleSettings(w http.ResponseWriter, r *http.Request) {
 		var ghTargets []PublishTarget
 		for _, t := range in.GithubTargets {
 			if strings.TrimSpace(t.File) != "" {
-				ghTargets = append(ghTargets, PublishTarget{File: strings.TrimSpace(t.File), Protocols: cleanProtocols(t.Protocols)})
+				ghTargets = append(ghTargets, PublishTarget{File: strings.TrimSpace(t.File), Protocols: cleanProtocols(t.Protocols), Title: strings.TrimSpace(t.Title)})
 			}
 		}
 		appSettings.GithubTargets = ghTargets
@@ -575,7 +510,7 @@ func handleSnapshotRenamePreview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad id", 400)
 		return
 	}
-	ents, _, ok := snapshotData(id)
+	ents, srcs, ok := snapshotData(id)
 	if !ok {
 		http.Error(w, "not found", 404)
 		return
@@ -585,7 +520,7 @@ func handleSnapshotRenamePreview(w http.ResponseWriter, r *http.Request) {
 		snaps[i] = e.snap()
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(renderRenamePreview(snaps, queryFloat(r, "min_speed")))
+	json.NewEncoder(w).Encode(renamePreview(snaps, srcs, queryFloat(r, "min_speed")))
 }
 
 // handleScheduleSave persists the Auto Run schedule settings (without starting a
@@ -668,6 +603,8 @@ func handleImport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad json: "+err.Error(), 400)
 		return
 	}
+	in.EnabledProtocols = adoptNewProtocols(in.EnabledProtocols, in.KnownProtocols)
+	in.KnownProtocols = append([]string(nil), allProtocols...)
 	settingsMu.Lock()
 	appSettings = in
 	settingsMu.Unlock()
@@ -800,16 +737,9 @@ func handleGeoDB(w http.ResponseWriter, r *http.Request) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 func handleRenamePreview(w http.ResponseWriter, r *http.Request) {
-	app.mu.RLock()
-	src := make([]*ConfigEntry, len(app.entries))
-	copy(src, app.entries)
-	app.mu.RUnlock()
-	ents := make([]ConfigEntry, len(src))
-	for i, e := range src {
-		ents[i] = e.snap()
-	}
+	ents, srcs := liveResults()
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(renderRenamePreview(ents, queryFloat(r, "min_speed")))
+	json.NewEncoder(w).Encode(renamePreview(ents, srcs, queryFloat(r, "min_speed")))
 }
 
 type previewItem struct {
@@ -820,49 +750,14 @@ type previewItem struct {
 	Protocol string `json:"protocol"`
 }
 
-// renderRenamePreview filters (by min speed / ping-OK), dedups, renames and
-// sorts entries exactly like publishToGithub — shared by the live and snapshot
-// rename previews.
-func renderRenamePreview(ents []ConfigEntry, minSpeed float64) []previewItem {
-	var toPublish []ConfigEntry
-	for _, s := range ents {
-		if minSpeed > 0 {
-			if s.SpeedStatus == SpeedOK && s.SpeedMBps >= minSpeed {
-				toPublish = append(toPublish, s)
-			}
-		} else if s.Status == PingOK && s.Delay > 0 {
-			toPublish = append(toPublish, s)
-		}
+// renamePreview is what publishing would write, as rows of the Rename tab; srcs
+// are the sources of these entries — a snapshot has its own.
+func renamePreview(ents []ConfigEntry, srcs []*SourceEntry, minSpeed float64) []previewItem {
+	list := namedForOutput(passedTests(ents, minSpeed, nil), srcs)
+	items := make([]previewItem, len(list))
+	for i, o := range list {
+		items[i] = previewItem{OrigName: o.Name, NewName: o.NewName, Host: o.Host, ExitIP: o.ExitIP, Protocol: o.Protocol}
 	}
-
-	seen := make(map[string]struct{})
-	items := make([]previewItem, 0, len(toPublish))
-	for _, e := range toPublish {
-		key := canonicalKey(e.Raw)
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-
-		renamed := geoRenameRaw(e.Raw, e.ExitIP, isSrcCIDR(e.SrcIdx))
-		// Default to the config's parsed display name (correct for vmess, whose
-		// name lives in the base64 body, not a #fragment). Only override when the
-		// renamed URL actually carries a #fragment (i.e. renaming produced a name).
-		newName := e.Name
-		if idx := strings.LastIndex(renamed, "#"); idx >= 0 {
-			newName = urlDecode(renamed[idx+1:])
-		}
-		items = append(items, previewItem{OrigName: e.Name, NewName: newName, Host: e.Host, ExitIP: e.ExitIP, Protocol: e.Protocol})
-	}
-
-	sort.SliceStable(items, func(i, j int) bool {
-		iRU := strings.Contains(items[i].NewName, "Russia")
-		jRU := strings.Contains(items[j].NewName, "Russia")
-		if iRU != jRU {
-			return !iRU
-		}
-		return items[i].NewName < items[j].NewName
-	})
 	return items
 }
 

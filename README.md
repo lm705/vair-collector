@@ -2,9 +2,9 @@
 
 **English** | [Русский](README_RU.md) | [فارسی](README_FA.md) | [中文](README_ZH.md)
 
-Vair Collector gathers free proxy configurations — **VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC and AnyTLS** — from public sources, tests them for availability and speed, and publishes the best ones to a GitHub repository and/or local files. It is the companion tool that builds the config list for the [**Vair**](https://github.com/lm705/vair) client.
+Vair Collector gathers free proxy configurations — **VLESS, VMess, Trojan, Shadowsocks, Hysteria2, Hysteria, TUIC and AnyTLS** — from public sources, tests them for availability and speed, and publishes the best ones to a GitHub repository and/or local files. It is the companion tool that builds the config list for the [**Vair**](https://github.com/lm705/vair) client.
 
-It runs as a local web app at `http://localhost:8080`, testing configs through [Xray-core](https://github.com/XTLS/Xray-core) (and, optionally, [sing-box](https://github.com/SagerNet/sing-box) for Hysteria2 / TUIC / AnyTLS).
+It runs as a local web app at `http://localhost:8080`, testing configs through [Xray-core](https://github.com/XTLS/Xray-core) (and, optionally, [sing-box](https://github.com/SagerNet/sing-box) for Hysteria2 / Hysteria / TUIC / AnyTLS).
 
 Only on **Windows**.
 
@@ -27,10 +27,10 @@ The Vair client then loads that published list.
 
 ## Features
 
-- **Protocols** — VLESS, VMess, Trojan, Shadowsocks (xray) and Hysteria2, TUIC, AnyTLS (sing-box). A multi-select in Auto Run controls which ones are loaded and tested.
+- **Protocols** — VLESS, VMess, Trojan, Shadowsocks (xray) and Hysteria2, Hysteria (v1), TUIC, AnyTLS, Shadowsocks over ShadowTLS (sing-box). A multi-select in Auto Run controls which ones are loaded and tested.
 - **Config Sources** — add / remove / disable URL **and local-file** sources right in the UI, organized into group tabs; each shows how many configs it contributed. Local files are re-read from disk on every run. Besides share-link lists (plain or base64), a source may be a **Clash / mihomo subscription** (a YAML `proxies:` list): each proxy becomes the share link for the same connection; types the collector doesn't test (wireguard, socks5, http, ssr, snell, …) are skipped and the console says how many.
-- **Engines** — pick the `xray` and `sing-box` binaries by their location on your computer (Auto Run → Engines); their versions are shown there. The probe configs are written for **Xray-core 26.11.9** and **sing-box 1.14.5**. Since xray 26 refuses some links still common in public lists — `allowInsecure`, VLESS / Trojan without TLS to a public address, the HTTP/2 and QUIC transports, old Shadowsocks ciphers — those are tested through sing-box; links that neither engine can run (e.g. VLESS over mKCP without TLS to a public address) are marked with the reason. Newer link parameters are supported: `pcs` / `vcn` (certificate pin), `ech`, `pqv`, VLESS `encryption`, xhttp `mode` / `extra`, gRPC `mode` / `authority`, `fm` (finalmask), mKCP `headerType` / `seed`.
-- **Publish anywhere, per protocol** — write to your GitHub `owner/repo` and/or local files, with a separate protocol subset per file (e.g. VLESS → `vless_alive.txt`, Trojan + SS → `trojan_ss.txt`).
+- **Engines** — pick the `xray` and `sing-box` binaries by their location on your computer (Auto Run → Engines); their versions are shown there. The probe configs are written for **Xray-core 26.11.9** and **sing-box 1.14.10**. Since xray 26 refuses some links still common in public lists — `allowInsecure`, VLESS / Trojan without TLS to a public address, the HTTP/2 and QUIC transports, old Shadowsocks ciphers — those are tested through sing-box; links that neither engine can run (e.g. VLESS over mKCP without TLS to a public address) are marked with the reason. Newer link parameters are supported: `pcs` / `vcn` (certificate pin), `ech`, `pqv`, VLESS `encryption`, xhttp `mode` / `extra`, gRPC `mode` / `authority`, `fm` (finalmask), mKCP `headerType` / `seed`, Hysteria2 port hopping (`mport`, `host:443,5000-6000`) and speeds.
+- **Publish anywhere, per protocol** — write to your GitHub `owner/repo` and/or local files, with a separate protocol subset per file (e.g. VLESS → `vless_alive.txt`, Trojan + SS → `trojan_ss.txt`) and its own subscription title.
 - **Auto Run** — scheduled Fetch → Ping → Speed cycles, with a sequential or parallel timer.
 - **Run History & snapshots** — every run is saved; **View** opens its full results (Stage 1 / Stage 2 / Rename) in a new read-only tab.
 - **Geo-renaming** *(optional)* — configs are renamed with a country flag (e.g. `🇩🇪 Germany`) using GeoLite2; toggle it and pick the databases in **Auto Run → Rename configs**.
@@ -40,7 +40,7 @@ The Vair client then loads that published list.
 
 1. Download the latest [release](https://github.com/lm705/vair-collector/releases) and unzip it.
 2. Get the engines: run `powershell -ExecutionPolicy Bypass -File download-engines.ps1` in the folder — it downloads the tested `xray.exe` and `sing-box.exe` and checks their SHA-256. Or put them there yourself from [Xray-core releases](https://github.com/XTLS/Xray-core/releases) and [sing-box releases](https://github.com/SagerNet/sing-box/releases).
-3. `sing-box.exe` is optional, but without it Hysteria2 / TUIC / AnyTLS and the configs xray refuses can't be tested.
+3. `sing-box.exe` is optional, but without it Hysteria2 / Hysteria / TUIC / AnyTLS and the configs xray refuses can't be tested.
 4. *(optional, for country flags)* get `GeoLite2-Country.mmdb` and `GeoLite2-ASN.mmdb` from [MaxMind](https://www.maxmind.com/) — place them next to the executable, or select them later in **Auto Run → Rename configs**.
 5. Run:
    ```
@@ -70,6 +70,7 @@ There are **no preconfigured sources or credentials** in the source code. Add th
 - **Auto Run → Engines** — the location of `xray.exe` and `sing-box.exe` on your computer.
 - **Auto Run → GitHub Publish** — the destination `owner` / `repo`, your personal access token (PAT), and one or more **files, each with its own protocol subset** (e.g. VLESS → `vless_alive.txt`). The files always go to the `main` branch; a repository without one gets them on its default branch.
 - **Auto Run → Save configs to a file** — the same per-protocol files, written locally.
+- **Subscription title** — an optional field of every published file. The file then starts with `# profile-title: <title>`, the name clients such as Vair and Hiddify show for the subscription. Empty — no such line.
 
 All settings are stored locally in:
 
@@ -92,7 +93,7 @@ If you don't select them, the app falls back to auto-detecting the two files nex
 
 ### How renaming works
 
-When renaming is on, each published config's `#name` is rebuilt from geo data — the connection itself is never touched. For every config the collector combines several signals, in priority order: the **exit IP** measured during the ping test (most trusted), then the **original name** (a flag emoji or country word already in it), then the **host** resolved to an IP by DNS.
+When renaming is on, each published config's name is rebuilt from geo data — the connection itself is never touched. The name is the link's `#name`; for VMess it is the `ps` field inside the link, because v2rayN and v2rayNG cannot read a VMess link with a `#name` after it. For every config the collector combines several signals, in priority order: the **exit IP** measured during the ping test (most trusted), then the **original name** (a flag emoji or country word already in it), then the **host** resolved to an IP by DNS.
 
 The steps:
 
@@ -100,12 +101,15 @@ The steps:
 2. **Anycast check** — if the server is on a CDN (see below) the name becomes `☁️ Anycast`, because a CDN's exit IP can't be pinned to one country.
 3. **Country** — otherwise the country comes from the exit IP (via GeoLite2-Country), then the original name, then the host IP. A name that clearly says *Russia* is trusted as-is, because many RU configs use foreign-provider IPs that geolocate wrong.
 4. **Build** — `flag + country [+ CIDR]`, e.g. `🇩🇪 Germany` or `🇷🇺 Russia [CIDR]`. Country names are normalized to consistent English (`Türkiye → Turkey`).
+5. **Order** — by name, Russia last; under one name the fastest first.
+
+The Rename tab and both exports go through the same steps, so they show exactly what will be published. IPv6 servers and exit IPs are recognized too.
 
 **Anycast detection** labels a server `☁️ Anycast` when any of these hold:
 
 - its ASN is a known anycast AS (Cloudflare `13335` / `209242`) — needs **GeoLite2-ASN**;
 - (ASN DB absent) its IP falls inside a built-in Cloudflare range;
-- its host / SNI ends in `.workers.dev` or `.pages.dev`.
+- its host, Host header or SNI ends in `.workers.dev` or `.pages.dev` (except a REALITY SNI: that is somebody else's site the server hides behind).
 
 So GeoLite2-**Country** drives the flag & name, and GeoLite2-**ASN** drives anycast detection — which is why the two databases are selected separately.
 

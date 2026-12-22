@@ -1,13 +1,14 @@
 package main
 
 // mmdb.go — minimal MaxMind DB reader (v2 format), pure Go with no dependencies.
-// Supports only record_size=24|28|32, IPv4 lookups in IPv6 trees.
+// record_size=24|28|32, IPv4 and IPv6 lookups.
 // Enough for GeoLite2-Country and GeoLite2-ASN.
 
 import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 )
 
@@ -115,25 +116,24 @@ func OpenMMDB(path string) (*MMDBReader, error) {
 // Lookup
 // ─────────────────────────────────────────────────────────────────────────────
 
-// LookupIPv4 looks up an IPv4 address (4 bytes) and returns the record or nil.
-func (r *MMDBReader) LookupIPv4(ip [4]byte) MMDBRecord {
-	node := r.ipv4Start
-
-	for bit := 0; bit < 32; bit++ {
-		if node >= r.nodeCount {
-			break
-		}
-		octet := ip[bit/8]
-		bitVal := (octet >> (7 - uint(bit%8))) & 1
-
-		left, right, err := r.readNode(node)
-		if err != nil {
-			return nil
-		}
-		if bitVal == 0 {
+// Lookup looks up an address, IPv4 or IPv6, and returns the record or nil.
+func (r *MMDBReader) Lookup(ip netip.Addr) MMDBRecord {
+	node := uint32(0) // an IPv6 address starts at the root
+	if ip.Is4() {
+		node = r.ipv4Start
+	} else if r.ipVersion != 6 {
+		return nil
+	}
+	for _, octet := range ip.AsSlice() {
+		for bit := 7; bit >= 0 && node < r.nodeCount; bit-- {
+			left, right, err := r.readNode(node)
+			if err != nil {
+				return nil
+			}
 			node = left
-		} else {
-			node = right
+			if octet>>bit&1 == 1 {
+				node = right
+			}
 		}
 	}
 

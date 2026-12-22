@@ -168,6 +168,16 @@ proxies:
     client-fingerprint: firefox
     sni: any.example.com
     skip-cert-verify: true
+  - {name: hy1, type: hysteria, server: 1.2.3.4, port: 443, auth-str: pw, up: "30 Mbps", down: 200, obfs: ob, sni: a.example.com, skip-cert-verify: true, ports: 1000-2000, protocol: udp}
+  - name: ss shadow-tls
+    type: ss
+    server: 1.2.3.4
+    port: 443
+    cipher: aes-128-gcm
+    password: pw
+    client-fingerprint: chrome
+    plugin: shadow-tls
+    plugin-opts: {host: cloud.example.com, password: stpw, version: 3}
   - {name: wg, type: wireguard, server: 1.2.3.4, port: 51820, private-key: k, public-key: k, ip: 10.0.0.2}
   - {name: socks, type: socks5, server: 1.2.3.4, port: 1080}
   - {name: ssr, type: ssr, server: 1.2.3.4, port: 1, cipher: x, password: x, obfs: plain, protocol: origin}
@@ -183,10 +193,10 @@ func TestClashDocument(t *testing.T) {
 	if !ok {
 		t.Fatal("not recognised as a Clash document")
 	}
-	if len(links) != 18 {
-		t.Errorf("got %d links, want 18:\n%s", len(links), strings.Join(links, "\n"))
+	if len(links) != 20 {
+		t.Errorf("got %d links, want 20:\n%s", len(links), strings.Join(links, "\n"))
 	}
-	for _, want := range []string{"18 of 23 proxies read", "wireguard ×1", "socks5 ×1", "ssr ×1", "tuic (TUIC v4 (token)) ×1", "vless (no port) ×1"} {
+	for _, want := range []string{"20 of 25 proxies read", "wireguard ×1", "socks5 ×1", "ssr ×1", "tuic (TUIC v4 (token)) ×1", "vless (no port) ×1"} {
 		if !strings.Contains(note, want) {
 			t.Errorf("note %q lacks %q", note, want)
 		}
@@ -245,8 +255,17 @@ func TestClashDocument(t *testing.T) {
 	if p := get("hy2").Hysteria2; p.Password != "hypw" || p.ObfsType != "salamander" || p.ObfsPassword != "ob" || !p.Insecure {
 		t.Errorf("hy2: %+v", p)
 	}
-	if n := get("hy2 hopping only"); n.Port != 20000 {
-		t.Errorf("hy2 hopping: port %d", n.Port)
+	if n := get("hy2 hopping only"); n.Port != 20000 || n.Hysteria2.Ports != "20000-30000" {
+		t.Errorf("hy2 hopping: port %d, %q", n.Port, n.Hysteria2.Ports)
+	}
+	if p := get("hy2").Hysteria2; p.UpMbps != 100 || p.DownMbps != 0 {
+		t.Errorf("hy2 speed: %d %d", p.UpMbps, p.DownMbps)
+	}
+	if p := get("hy1").Hysteria; p.Auth != "pw" || p.UpMbps != 30 || p.DownMbps != 200 || p.Obfs != "ob" || !p.Insecure || p.Ports != "1000-2000" {
+		t.Errorf("hy1: %+v", p)
+	}
+	if p := get("ss shadow-tls").SS; p.PluginName != "shadow-tls" || p.PluginOpts != "host=cloud.example.com;password=stpw;version=3;fp=chrome" {
+		t.Errorf("ss shadow-tls: %+v", p)
 	}
 	if p := get("tuic v5").TUIC; p.Password != "tpw" || p.CongestionControl != "bbr" || p.UDPRelayMode != "native" {
 		t.Errorf("tuic: %+v", p)
@@ -279,8 +298,8 @@ func TestClashDocument(t *testing.T) {
 
 func TestClashInSources(t *testing.T) {
 	lines, _ := extractConfigLines(clashDoc, "test")
-	if len(lines) != 18 {
-		t.Errorf("a Clash source gave %d configs, want 18", len(lines))
+	if len(lines) != 20 {
+		t.Errorf("a Clash source gave %d configs, want 20", len(lines))
 	}
 	// A list of links that mentions proxies is still a list of links.
 	list := "# proxies: free\nvless://" + testUUID + "@1.2.3.4:443?security=tls#a\ntrojan://pw@1.2.3.4:443#b\n"

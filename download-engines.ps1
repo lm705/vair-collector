@@ -27,10 +27,10 @@ Set-Location $PSScriptRoot
 # Update the version and the hash together, after testing the new engine
 # (go test ./... runs every probe config through both engines).
 $PinnedXray    = "v26.11.9"
-$PinnedSingbox = "v1.14.5"
+$PinnedSingbox = "v1.14.10"
 $PinnedSha256 = @{
     "XTLS/Xray-core/v26.11.9/Xray-windows-64.zip"                 = "1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d"
-    "SagerNet/sing-box/v1.14.5/sing-box-1.14.5-windows-amd64.zip" = "b935f7b38bffcc1f600165e79e5d0c2d58b547942ac1b6cf61a27b5447c089e7"
+    "SagerNet/sing-box/v1.14.10/sing-box-1.14.10-windows-amd64.zip" = "d7511909646e200c4e37ca518755d9c111d890eb41db7314e88c92c5f8005a77"
 }
 
 # GitHub's release CDN needs TLS 1.2+; Windows PowerShell 5.1 still negotiates

@@ -13,7 +13,7 @@ package main
 // Vair writes the links through its edit form's serializers; the collector has
 // no form, so the links are written here directly, in the shape the parsers in
 // nodes.go / anytls.go read. A type the collector doesn't test (wireguard,
-// socks5, http, ssr, snell, hysteria v1, mieru, …) or an entry that doesn't
+// socks5, http, ssh, ssr, snell, mieru, …) or an entry that doesn't
 // make a config is skipped, and the console says how many of which.
 //
 // Field names follow mihomo's documentation (wiki.metacubex.one).
@@ -108,7 +108,7 @@ func clashProxyLink(p map[string]interface{}) (link, why string) {
 	if e.typ == "hy2" {
 		e.typ = "hysteria2"
 	}
-	if e.typ == "hysteria2" && e.port == 0 {
+	if strings.HasPrefix(e.typ, "hysteria") && e.port == 0 {
 		// Port hopping alone ("ports: 20000-30000"): the first port of the range.
 		e.port = firstPortOf(cStr(p["ports"]))
 	}
@@ -122,6 +122,8 @@ func clashProxyLink(p map[string]interface{}) (link, why string) {
 		link, err = clashVmess(e)
 	case "hysteria2":
 		link, err = clashHysteria2(e)
+	case "hysteria":
+		link, err = clashHysteria(e)
 	case "tuic":
 		link, err = clashTUIC(e)
 	case "anytls":
@@ -150,15 +152,10 @@ func (e clashEntry) hostPort() string {
 	return net.JoinHostPort(e.server, strconv.Itoa(e.port))
 }
 
-// shareURL assembles scheme://userinfo@host:port[path]?query#name. The name
-// is escaped so the parsers' QueryUnescape gives it back exactly ("+" too).
+// shareURL assembles scheme://userinfo@host:port[path]?query#name.
 func (e clashEntry) shareURL(scheme string, user *url.Userinfo, path string, q url.Values) string {
 	u := url.URL{Scheme: scheme, User: user, Host: e.hostPort(), Path: path, RawQuery: q.Encode()}
-	s := u.String()
-	if e.name != "" {
-		s += "#" + strings.ReplaceAll(url.PathEscape(e.name), "+", "%2B")
-	}
-	return s
+	return withName(u.String(), e.name)
 }
 
 func setIf(q url.Values, k, v string) {
@@ -355,10 +352,7 @@ func clashShadowsocks(e clashEntry) (string, error) {
 	if plugin := clashSSPlugin(e.p); plugin != "" {
 		s += "/?plugin=" + url.QueryEscape(plugin)
 	}
-	if e.name != "" {
-		s += "#" + strings.ReplaceAll(url.PathEscape(e.name), "+", "%2B")
-	}
-	return s, nil
+	return withName(s, e.name), nil
 }
 
 // clashSSPlugin writes the plugin as SIP003's "name;opt=val;…".
@@ -373,6 +367,23 @@ func clashSSPlugin(p map[string]interface{}) string {
 		parts := []string{"obfs-local", "obfs=" + firstNonEmpty(cStr(opts["mode"]), "http")}
 		if h := cStr(opts["host"]); h != "" {
 			parts = append(parts, "obfs-host="+h)
+		}
+		return strings.Join(parts, ";")
+	case "shadow-tls":
+		// The options sing-box's shadowtls outbound is built from (shadowtls.go):
+		// the camouflage site, the password, the version.
+		parts := []string{"shadow-tls"}
+		if h := cStr(opts["host"]); h != "" {
+			parts = append(parts, "host="+h)
+		}
+		if pw := cStr(opts["password"]); pw != "" {
+			parts = append(parts, "password="+pw)
+		}
+		if v := cInt(opts["version"]); v > 0 {
+			parts = append(parts, "version="+strconv.Itoa(v))
+		}
+		if fp := strings.ToLower(strings.TrimSpace(cStr(p["client-fingerprint"]))); fp != "" {
+			parts = append(parts, "fp="+fp)
 		}
 		return strings.Join(parts, ";")
 	case "v2ray-plugin":
@@ -391,8 +402,8 @@ func clashSSPlugin(p map[string]interface{}) string {
 		}
 		return strings.Join(parts, ";")
 	}
-	// shadow-tls, restls, kcptun, gost-plugin: kept by name, so the row says
-	// which plugin it needs (nodeUnsupportedReason).
+	// restls, kcptun, gost-plugin, jls: kept by name, so the row says which
+	// plugin it needs (nodeUnsupportedReason).
 	return plugin
 }
 
@@ -412,7 +423,33 @@ func clashHysteria2(e clashEntry) (string, error) {
 		setIf(q, "obfs-password", cStr(e.p["obfs-password"]))
 	}
 	setIf(q, "pinSHA256", cStr(e.p["fingerprint"]))
+	setIf(q, "mport", cStr(e.p["ports"]))
+	setIf(q, "up", cStr(e.p["up"]))
+	setIf(q, "down", cStr(e.p["down"]))
 	return e.shareURL("hysteria2", url.User(pw), "", q), nil
+}
+
+// clashHysteria is Hysteria v1. A protocol other than udp is carried into the
+// link, where the row says sing-box cannot run it.
+func clashHysteria(e clashEntry) (string, error) {
+	q := url.Values{}
+	setIf(q, "auth", firstNonEmpty(cStr(e.p["auth-str"]), cStr(e.p["auth_str"]), cStr(e.p["auth"])))
+	setIf(q, "peer", cStr(e.p["sni"]))
+	setIf(q, "alpn", strings.Join(cStrings(e.p["alpn"]), ","))
+	q.Set("upmbps", strconv.Itoa(hysteriaMbps(cStr(e.p["up"]), hysteriaDefaultUp)))
+	q.Set("downmbps", strconv.Itoa(hysteriaMbps(cStr(e.p["down"]), hysteriaDefaultDown)))
+	if obfs := cStr(e.p["obfs"]); obfs != "" {
+		q.Set("obfs", "xplus")
+		q.Set("obfsParam", obfs)
+	}
+	setIf(q, "mport", cStr(e.p["ports"]))
+	if cBool(e.p["skip-cert-verify"]) {
+		q.Set("insecure", "1")
+	}
+	if proto := strings.ToLower(strings.TrimSpace(cStr(e.p["protocol"]))); proto != "" && proto != "udp" {
+		q.Set("protocol", proto)
+	}
+	return e.shareURL("hysteria", nil, "", q), nil
 }
 
 func clashTUIC(e clashEntry) (string, error) {

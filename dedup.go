@@ -70,6 +70,23 @@ func normPin(pin string) string {
 	return strings.ToLower(strings.NewReplacer(":", "", " ", "").Replace(pin))
 }
 
+// speedKey is Hysteria2's bandwidth, when a link gives it: another speed is
+// another way to send.
+func speedKey(up, down int) string {
+	if up == 0 && down == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\x00mbps=%d/%d", up, down)
+}
+
+// hopKey is a port-hopping list as part of the identity, when there is one.
+func hopKey(ports string) string {
+	if ports = strings.ReplaceAll(ports, " ", ""); ports == "" {
+		return ""
+	}
+	return "\x00hop=" + ports
+}
+
 func boolKey(b bool) string {
 	if b {
 		return "1"
@@ -186,7 +203,12 @@ func canonicalKeyNode(n *Node) string {
 		p := n.Hysteria2
 		return f("hysteria2", host, port, p.Password,
 			lc(p.SNI), normALPN(p.ALPN), lc(p.ObfsType), p.ObfsPassword,
-			normPin(p.PinSHA256), boolKey(p.Insecure))
+			normPin(p.PinSHA256), boolKey(p.Insecure)) + hopKey(p.Ports) + speedKey(p.UpMbps, p.DownMbps)
+
+	case n.Hysteria != nil:
+		p := n.Hysteria
+		return f("hysteria", host, port, p.Auth, lc(p.SNI), normALPN(p.ALPN), p.Obfs,
+			lc(p.Protocol), fmt.Sprint(p.UpMbps), fmt.Sprint(p.DownMbps), boolKey(p.Insecure)) + hopKey(p.Ports)
 
 	case n.AnyTLS != nil:
 		p := n.AnyTLS

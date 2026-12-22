@@ -1,15 +1,18 @@
 package main
 
-// geo.go — country / anycast / CIDR detection for VLESS configs.
-// Renames the URL fragment (#...) into the form: 🇩🇪 Germany [CIDR]
+// geo.go — where a config leads: its country, anycast (a CDN in front of it),
+// the RU CIDR whitelist — and the name made of it: "🇩🇪 Germany [CIDR]". What is
+// published under these names is put together in publish.go.
 
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,7 +27,7 @@ import (
 type GeoResolver struct {
 	countryDB     *MMDBReader
 	asnDB         *MMDBReader
-	cidrWhitelist []*net.IPNet
+	cidrWhitelist *cidrSet
 	mu            sync.RWMutex      // protects cidrWhitelist during refresh
 	dnsCache      map[string]string // domain -> IP (DNS resolution cache)
 	dnsMu         sync.RWMutex
@@ -50,20 +53,18 @@ var anycastASNs = map[uint64]bool{
 }
 
 // Cloudflare CIDRs as a fallback (when the ASN DB is not loaded)
-var cloudflareCIDRs []*net.IPNet
+var cloudflareCIDRs = &cidrSet{}
 
 func init() {
-	cfRanges := []string{
+	for _, cidr := range []string{
 		"173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
 		"141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
 		"197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
 		"104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
-	}
-	for _, cidr := range cfRanges {
-		_, ipnet, err := net.ParseCIDR(cidr)
-		if err == nil {
-			cloudflareCIDRs = append(cloudflareCIDRs, ipnet)
-		}
+		"2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32",
+		"2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
+	} {
+		cloudflareCIDRs.add(netip.MustParsePrefix(cidr))
 	}
 }
 
@@ -74,192 +75,18 @@ var cloudflareDomainSuffixes = []string{
 	".pages.dev",
 }
 
-// isCloudflareByFields checks VLESS config fields for Cloudflare markers.
-// Detects Workers, Pages and other CF services by domain suffixes.
-func isCloudflareByFields(p *VlessParams) bool {
-	fields := []string{p.Host, p.Host2, p.SNI}
-	for _, f := range fields {
-		fl := strings.ToLower(f)
+// isCloudflareByNames checks a config's names — the server's, the Host header's,
+// the TLS one — for Cloudflare Workers and Pages.
+func isCloudflareByNames(names ...string) bool {
+	for _, n := range names {
+		n = strings.TrimSuffix(strings.ToLower(n), ".")
 		for _, suffix := range cloudflareDomainSuffixes {
-			if strings.HasSuffix(fl, suffix) {
+			if strings.HasSuffix(n, suffix) {
 				return true
 			}
 		}
 	}
 	return false
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// ISO -> emoji flag
-// ─────────────────────────────────────────────────────────────────────────────
-
-func countryFlag(isoCode string) string {
-	if len(isoCode) != 2 {
-		return "🏳️"
-	}
-	isoCode = strings.ToUpper(isoCode)
-	a := rune(isoCode[0]) - 'A' + 0x1F1E6
-	b := rune(isoCode[1]) - 'A' + 0x1F1E6
-	return string(a) + string(b)
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Parse country from the original config name
-// ─────────────────────────────────────────────────────────────────────────────
-
-// parseFlagFromName extracts a country ISO code from an emoji flag in a string.
-// 🇩🇪 -> "DE", 🇺🇸 -> "US". Empty string if there is no flag.
-func parseFlagFromName(name string) string {
-	runes := []rune(name)
-	for i := 0; i < len(runes)-1; i++ {
-		r1, r2 := runes[i], runes[i+1]
-		if r1 >= 0x1F1E6 && r1 <= 0x1F1FF && r2 >= 0x1F1E6 && r2 <= 0x1F1FF {
-			a := byte(r1-0x1F1E6) + 'A'
-			b := byte(r2-0x1F1E6) + 'A'
-			return string([]byte{a, b})
-		}
-	}
-	return ""
-}
-
-// countryNameToISO maps country names to ISO codes (English, most common ones).
-var countryNameToISO = map[string]string{
-	"afghanistan": "AF", "albania": "AL", "algeria": "DZ", "argentina": "AR",
-	"armenia": "AM", "australia": "AU", "austria": "AT", "azerbaijan": "AZ",
-	"bahrain": "BH", "bangladesh": "BD", "belarus": "BY", "belgium": "BE",
-	"bolivia": "BO", "bosnia": "BA", "brazil": "BR", "bulgaria": "BG",
-	"cambodia": "KH", "cameroon": "CM", "canada": "CA", "chile": "CL",
-	"china": "CN", "colombia": "CO", "costa rica": "CR", "croatia": "HR",
-	"cuba": "CU", "cyprus": "CY", "czechia": "CZ", "czech republic": "CZ",
-	"denmark": "DK", "dominican republic": "DO",
-	"ecuador": "EC", "egypt": "EG", "el salvador": "SV", "estonia": "EE",
-	"ethiopia": "ET", "finland": "FI", "france": "FR",
-	"georgia": "GE", "germany": "DE", "ghana": "GH", "greece": "GR",
-	"guatemala": "GT", "honduras": "HN", "hong kong": "HK", "hungary": "HU",
-	"iceland": "IS", "india": "IN", "indonesia": "ID", "iran": "IR",
-	"iraq": "IQ", "ireland": "IE", "israel": "IL", "italy": "IT",
-	"jamaica": "JM", "japan": "JP", "jordan": "JO", "kazakhstan": "KZ",
-	"kenya": "KE", "south korea": "KR", "korea": "KR", "kuwait": "KW",
-	"kyrgyzstan": "KG", "latvia": "LV", "lebanon": "LB", "libya": "LY",
-	"liechtenstein": "LI", "lithuania": "LT", "luxembourg": "LU",
-	"malaysia": "MY", "maldives": "MV", "malta": "MT", "mexico": "MX",
-	"moldova": "MD", "mongolia": "MN", "montenegro": "ME", "morocco": "MA",
-	"myanmar": "MM", "nepal": "NP", "netherlands": "NL", "the netherlands": "NL",
-	"new zealand": "NZ", "nigeria": "NG", "north macedonia": "MK", "norway": "NO",
-	"oman": "OM", "pakistan": "PK", "panama": "PA", "paraguay": "PY",
-	"peru": "PE", "philippines": "PH", "poland": "PL", "portugal": "PT",
-	"qatar": "QA", "romania": "RO", "russia": "RU", "saudi arabia": "SA",
-	"senegal": "SN", "serbia": "RS", "singapore": "SG", "slovakia": "SK",
-	"slovenia": "SI", "south africa": "ZA", "spain": "ES", "sri lanka": "LK",
-	"sweden": "SE", "switzerland": "CH", "syria": "SY", "taiwan": "TW",
-	"tajikistan": "TJ", "tanzania": "TZ", "thailand": "TH", "tunisia": "TN",
-	"turkey": "TR", "turkmenistan": "TM", "ukraine": "UA",
-	"united arab emirates": "AE", "uae": "AE",
-	"united kingdom": "GB", "uk": "GB", "united states": "US", "usa": "US", "us": "US",
-	"uruguay": "UY", "uzbekistan": "UZ", "venezuela": "VE", "vietnam": "VN",
-	"yemen": "YE", "zambia": "ZM", "zimbabwe": "ZW",
-}
-
-// isoToCountryName is the reverse map: ISO -> English name.
-var isoToCountryName map[string]string
-
-// titleCaseWords upper-cases the first letter of every space-separated word.
-// The country-name keys are plain ASCII, so byte handling is enough
-// ("costa rica" → "Costa Rica", "argentina" → "Argentina").
-func titleCaseWords(s string) string {
-	parts := strings.Fields(s)
-	for i, p := range parts {
-		if len(p) > 0 && p[0] >= 'a' && p[0] <= 'z' {
-			parts[i] = string(p[0]-32) + p[1:]
-		}
-	}
-	return strings.Join(parts, " ")
-}
-
-func init() {
-	// Reverse the name→ISO map, keeping the longest (fullest) name per ISO, then
-	// Title-Case it so a config identified only by the source-name text still gets
-	// a properly capitalized country (e.g. "argentina" → "Argentina").
-	rawLongest := make(map[string]string)
-	for name, iso := range countryNameToISO {
-		if existing, ok := rawLongest[iso]; !ok || len(name) > len(existing) {
-			rawLongest[iso] = name
-		}
-	}
-	isoToCountryName = make(map[string]string)
-	for iso, name := range rawLongest {
-		isoToCountryName[iso] = titleCaseWords(name)
-	}
-	// Override with nicer canonical names
-	canonical := map[string]string{
-		"AE": "United Arab Emirates", "AM": "Armenia", "AT": "Austria", "AU": "Australia",
-		"BA": "Bosnia", "BD": "Bangladesh", "BE": "Belgium", "BG": "Bulgaria",
-		"BR": "Brazil", "BY": "Belarus", "CA": "Canada", "CH": "Switzerland",
-		"CL": "Chile", "CN": "China", "CO": "Colombia", "CR": "Costa Rica",
-		"CY": "Cyprus", "CZ": "Czechia", "DE": "Germany", "DK": "Denmark",
-		"EE": "Estonia", "EG": "Egypt", "ES": "Spain", "FI": "Finland",
-		"FR": "France", "GB": "United Kingdom", "GE": "Georgia", "GR": "Greece",
-		"HK": "Hong Kong", "HR": "Croatia", "HU": "Hungary", "ID": "Indonesia",
-		"IE": "Ireland", "IL": "Israel", "IN": "India", "IR": "Iran",
-		"IS": "Iceland", "IT": "Italy", "JP": "Japan", "KR": "South Korea",
-		"KZ": "Kazakhstan", "LT": "Lithuania", "LU": "Luxembourg", "LV": "Latvia",
-		"MD": "Moldova", "MX": "Mexico", "MY": "Malaysia", "NL": "Netherlands",
-		"NO": "Norway", "NZ": "New Zealand", "PH": "Philippines", "PK": "Pakistan",
-		"PL": "Poland", "PT": "Portugal", "RO": "Romania", "RS": "Serbia",
-		"RU": "Russia", "SA": "Saudi Arabia", "SE": "Sweden", "SG": "Singapore",
-		"SK": "Slovakia", "TH": "Thailand", "TR": "Turkey", "TW": "Taiwan",
-		"UA": "Ukraine", "US": "United States", "UZ": "Uzbekistan", "VN": "Vietnam",
-		"ZA": "South Africa",
-	}
-	for iso, name := range canonical {
-		isoToCountryName[iso] = name
-	}
-}
-
-// parseCountryFromName tries to extract the country from the original config name.
-// It first looks for an emoji flag, then for a country name in the text.
-// Returns the ISO code and English name, or "", "" if nothing is found.
-func parseCountryFromName(name string) (iso, countryName string) {
-	// 1. Emoji flag
-	if flagISO := parseFlagFromName(name); flagISO != "" {
-		if cn, ok := isoToCountryName[flagISO]; ok {
-			return flagISO, cn
-		}
-		return flagISO, flagISO
-	}
-
-	// 2. Country name in text (find the longest word-based match)
-	lower := strings.ToLower(name)
-	bestISO, bestName := "", ""
-	bestLen := 0
-	for cn, ci := range countryNameToISO {
-		idx := strings.Index(lower, cn)
-		if idx < 0 || len(cn) <= bestLen {
-			continue
-		}
-		// Check word boundaries (no letter immediately before/after the match)
-		endIdx := idx + len(cn)
-		runesBefore := []rune(lower[:idx])
-		runesAfter := []rune(lower[endIdx:])
-		if len(runesBefore) > 0 && isLetter(runesBefore[len(runesBefore)-1]) {
-			continue
-		}
-		if len(runesAfter) > 0 && isLetter(runesAfter[0]) {
-			continue
-		}
-		bestISO = ci
-		bestLen = len(cn)
-		if canonical, ok := isoToCountryName[ci]; ok {
-			bestName = canonical
-		} else {
-			bestName = cn
-		}
-	}
-	return bestISO, bestName
-}
-
-func isLetter(r rune) bool {
-	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -368,7 +195,7 @@ func (g *GeoResolver) loadCIDRWhitelist() {
 	g.mu.Lock()
 	g.cidrWhitelist = nets
 	g.mu.Unlock()
-	fmt.Printf("  ✅  CIDR whitelist: %d entries loaded\n", len(nets))
+	fmt.Printf("  ✅  CIDR whitelist: %d entries loaded\n", nets.n)
 }
 
 // RefreshCIDRWhitelist refreshes the CIDR whitelist and clears the DNS cache.
@@ -385,7 +212,7 @@ func (g *GeoResolver) RefreshCIDRWhitelist() {
 	g.mu.Unlock()
 }
 
-func fetchCIDRWhitelist(url string) ([]*net.IPNet, error) {
+func fetchCIDRWhitelist(url string) (*cidrSet, error) {
 	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Get(url)
 	if err != nil {
@@ -397,31 +224,55 @@ func fetchCIDRWhitelist(url string) ([]*net.IPNet, error) {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
-	var nets []*net.IPNet
+	set := &cidrSet{}
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
 			continue
 		}
-
-		// May be a CIDR (1.2.3.0/24) or a single IP (1.2.3.4)
-		if strings.Contains(line, "/") {
-			_, ipnet, err := net.ParseCIDR(line)
-			if err == nil {
-				nets = append(nets, ipnet)
-			}
-		} else {
-			ip := net.ParseIP(strings.TrimSpace(line))
-			if ip != nil {
-				ip4 := ip.To4()
-				if ip4 != nil {
-					nets = append(nets, &net.IPNet{IP: ip4, Mask: net.CIDRMask(32, 32)})
-				}
-			}
+		// A range (1.2.3.0/24) or a single address (1.2.3.4)
+		if p, err := netip.ParsePrefix(line); err == nil {
+			set.add(p)
+		} else if a, err := netip.ParseAddr(line); err == nil {
+			set.add(netip.PrefixFrom(a, a.BitLen()))
 		}
 	}
-	return nets, scanner.Err()
+	return set, scanner.Err()
+}
+
+// cidrSet answers "is this address in one of these ranges" by the ranges'
+// lengths: the whitelist has 30 000 of them, and going through the list for
+// every config took longer than all the rest of renaming.
+type cidrSet struct {
+	byBits map[int]map[netip.Prefix]bool
+	n      int
+}
+
+func (c *cidrSet) add(p netip.Prefix) {
+	p = p.Masked()
+	if c.byBits == nil {
+		c.byBits = map[int]map[netip.Prefix]bool{}
+	}
+	if c.byBits[p.Bits()] == nil {
+		c.byBits[p.Bits()] = map[netip.Prefix]bool{}
+	}
+	if !c.byBits[p.Bits()][p] {
+		c.byBits[p.Bits()][p] = true
+		c.n++
+	}
+}
+
+func (c *cidrSet) contains(a netip.Addr) bool {
+	if c == nil {
+		return false
+	}
+	for bits, set := range c.byBits {
+		if p, err := a.Prefix(bits); err == nil && set[p] {
+			return true
+		}
+	}
+	return false
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -438,26 +289,20 @@ type GeoInfo struct {
 	IsCIDR      bool   // true if the IP is in the RU CIDR whitelist
 }
 
-// Resolve resolves geo data for an IPv4 address (string).
+// Resolve resolves geo data for an IP address, IPv4 or IPv6.
 func (g *GeoResolver) Resolve(ipStr string) GeoInfo {
 	var info GeoInfo
-	ip := net.ParseIP(ipStr)
-	if ip == nil {
+	ip, err := netip.ParseAddr(ipStr)
+	if err != nil {
 		return info
 	}
-	ip4 := ip.To4()
-	if ip4 == nil {
-		return info // IPv6 is not supported yet
-	}
-
-	var ipArr [4]byte
-	copy(ipArr[:], ip4)
+	ip = ip.Unmap()
 
 	countryDB, asnDB := g.dbs()
 
 	// Country
 	if countryDB != nil {
-		rec := countryDB.LookupIPv4(ipArr)
+		rec := countryDB.Lookup(ip)
 		if rec != nil {
 			info.CountryISO = mmdbGetStr(rec, "country", "iso_code")
 			info.CountryName = mmdbGetStr(rec, "country", "names", "en")
@@ -477,7 +322,7 @@ func (g *GeoResolver) Resolve(ipStr string) GeoInfo {
 
 	// ASN
 	if asnDB != nil {
-		rec := asnDB.LookupIPv4(ipArr)
+		rec := asnDB.Lookup(ip)
 		if rec != nil {
 			info.ASN = mmdbGetUint64(rec, "autonomous_system_number")
 			info.ASNOrg = mmdbGetStr(rec, "autonomous_system_organization")
@@ -489,30 +334,19 @@ func (g *GeoResolver) Resolve(ipStr string) GeoInfo {
 		info.IsAnycast = true
 	} else if asnDB == nil {
 		// If the ASN DB is not loaded, check the hardcoded CIDRs
-		for _, cidr := range cloudflareCIDRs {
-			if cidr.Contains(ip) {
-				info.IsAnycast = true
-				break
-			}
-		}
+		info.IsAnycast = cloudflareCIDRs.contains(ip)
 	}
 
 	// CIDR whitelist
 	g.mu.RLock()
-	wl := g.cidrWhitelist
+	info.IsCIDR = g.cidrWhitelist.contains(ip)
 	g.mu.RUnlock()
-	for _, cidr := range wl {
-		if cidr.Contains(ip) {
-			info.IsCIDR = true
-			break
-		}
-	}
 
 	return info
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Name generation and VLESS config renaming
+// Name generation
 // ─────────────────────────────────────────────────────────────────────────────
 
 // BuildName builds a human-readable config name from geo data.
@@ -541,44 +375,53 @@ func (g *GeoResolver) BuildName(info GeoInfo) string {
 // Cached DNS resolution
 // ─────────────────────────────────────────────────────────────────────────────
 
-// resolveHost resolves a domain name to an IPv4 address (string).
-// The result is cached for the whole export cycle.
-// Returns "" if resolution fails.
+// resolveHost resolves a name to an address, IPv4 when it has one. The answer,
+// "" for none, is kept until the next fetch.
 func (g *GeoResolver) resolveHost(host string) string {
-	// Check the cache
 	g.dnsMu.RLock()
 	cached, ok := g.dnsCache[host]
 	g.dnsMu.RUnlock()
 	if ok {
 		return cached
 	}
-
-	// DNS resolution with a timeout
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil || len(ips) == 0 {
-		// Cache the empty result to avoid repeating
-		g.dnsMu.Lock()
-		g.dnsCache[host] = ""
-		g.dnsMu.Unlock()
-		return ""
-	}
-
-	// Find the first IPv4
 	result := ""
-	for _, ip := range ips {
-		if ip.IP.To4() != nil {
-			result = ip.IP.String()
-			break
+	if ips, err := net.DefaultResolver.LookupIPAddr(ctx, host); err == nil {
+		for _, ip := range ips {
+			if ip.IP.To4() != nil {
+				result = ip.IP.String()
+				break
+			}
+			if result == "" {
+				result = ip.IP.String()
+			}
 		}
 	}
-
 	g.dnsMu.Lock()
 	g.dnsCache[host] = result
 	g.dnsMu.Unlock()
 	return result
+}
+
+// resolveHosts looks up many names at once, so that renaming a list doesn't
+// wait for them one after another — up to 3 s for each that doesn't answer.
+func (g *GeoResolver) resolveHosts(hosts []string) {
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 32)
+	for _, h := range hosts {
+		if _, err := netip.ParseAddr(h); err == nil || h == "" {
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(h string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			g.resolveHost(h)
+		}(h)
+	}
+	wg.Wait()
 }
 
 // ClearDNSCache clears the DNS cache. Call it before a new export cycle.
@@ -589,105 +432,102 @@ func (g *GeoResolver) ClearDNSCache() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// VLESS config renaming
+// Naming a config
 // ─────────────────────────────────────────────────────────────────────────────
 
-// RenameVlessRaw renames the fragment (#...) in a VLESS URL.
-// exitIP is the real exit IP from the ping test.
-// srcIsCIDR is true if the config came from a CIDR source.
+// NameFor is the name a config is published under: "🇩🇪 Germany", "☁️ Anycast",
+// with " [CIDR]" for one on the RU whitelist. ok is false when nothing is known
+// about it, and it keeps its own name.
 //
-// CIDR is determined from 3 sources (OR):
-//  1. The original name contains "[CIDR]" or "CIDR"
-//  2. srcIsCIDR (the source URL contains "CIDR")
-//  3. The host IP is in the whitelist (hxehex)
-func (g *GeoResolver) RenameVlessRaw(raw string, p *VlessParams, exitIP string, srcIsCIDR bool) (newRaw, newName string) {
-	if g == nil || !g.hasDB() {
-		return raw, p.Name
+// exitIP is the address the ping test saw it leave from, "" if unknown.
+// srcIsCIDR is true for a config from a CIDR source.
+func (g *GeoResolver) NameFor(n *Node, exitIP string, srcIsCIDR bool) (name string, ok bool) {
+	if g == nil || n == nil || !g.hasDB() {
+		return "", false
 	}
-
-	// ── 0. CIDR from the original name ──────────────────────────────────
-	origName := p.Name
-	if decoded, err := url.PathUnescape(origName); err == nil {
-		origName = decoded
-	}
-	origHasCIDR := srcIsCIDR || strings.Contains(strings.ToUpper(origName), "CIDR")
-
-	// ── 1. Resolve the host IP ────────────────────────────────────────────
-	hostIP := ""
-	if ip := net.ParseIP(p.Host); ip != nil {
-		hostIP = p.Host
-	} else {
-		hostIP = g.resolveHost(p.Host)
-	}
-	hostResolved := hostIP != "" && net.ParseIP(hostIP) != nil
-
-	// ── 2. Check the host: anycast and CIDR (whitelist) ───────────────────
 	var hostInfo GeoInfo
-	if hostResolved {
+	hostIP := n.Host
+	if _, err := netip.ParseAddr(hostIP); err != nil {
+		hostIP = g.resolveHost(n.Host)
+	}
+	if hostIP != "" {
 		hostInfo = g.Resolve(hostIP)
 	}
-
-	// Combine CIDR from all sources
-	isCIDR := origHasCIDR || hostInfo.IsCIDR
-
-	// Anycast host -> "☁️ Anycast" (exit IP is unstable for a CDN)
-	// Also detect Cloudflare Workers/Pages by the host/sni fields
-	cfDetected := hostInfo.IsAnycast || isCloudflareByFields(p)
-	if cfDetected {
-		info := GeoInfo{IsAnycast: true, IsCIDR: isCIDR}
-		newName = g.BuildName(info)
-		base, _ := splitFragment(raw)
-		return base + "#" + url.PathEscape(newName), newName
+	named := func(info GeoInfo) (string, bool) {
+		// CIDR: said by the config's own name, by its source, or its server's
+		// address is on the whitelist.
+		info.IsCIDR = srcIsCIDR || hostInfo.IsCIDR || strings.Contains(strings.ToUpper(n.Name), "CIDR")
+		return g.BuildName(info), true
 	}
 
-	// ── 3. Determine the country ────────────────────────────────────────────
-
-	// If the original name clearly says Russia, trust it without checks.
-	// Many RU configs use IPs from foreign providers (Sprint, etc.),
-	// and GeoLite2/exitIP wrongly report US or another country.
-	if origISO, _ := parseCountryFromName(origName); origISO == "RU" {
-		info := GeoInfo{CountryISO: "RU", CountryName: "Russia", IsCIDR: isCIDR}
-		newName = g.BuildName(info)
-		base, _ := splitFragment(raw)
-		return base + "#" + url.PathEscape(newName), newName
+	// A CDN in front of the server: it leaves from wherever the edge is at the
+	// moment, so no country is promised.
+	if hostInfo.IsAnycast || isCloudflareByNames(n.frontNames()...) {
+		return named(GeoInfo{IsAnycast: true})
 	}
+	origISO, origCountry := parseCountryFromName(n.Name)
+	// A name that says Russia is believed: many Russian servers have addresses of
+	// foreign providers, which GeoLite2 puts in the US or elsewhere.
+	if origISO == "RU" {
+		return named(GeoInfo{CountryISO: "RU", CountryName: isoToCountryName["RU"]})
+	}
+	// Then the exit address, the config's own name, the server's address.
+	exit := g.Resolve(exitIP)
+	switch {
+	case exit.IsAnycast:
+		return named(GeoInfo{IsAnycast: true})
+	case exit.CountryISO != "":
+		return named(exit)
+	case origISO != "":
+		return named(GeoInfo{CountryISO: origISO, CountryName: origCountry})
+	case hostInfo.CountryISO != "":
+		return named(hostInfo)
+	}
+	if name, _ := named(GeoInfo{}); strings.Contains(name, "[CIDR]") {
+		return name, true
+	}
+	return "", false
+}
 
-	// Priority for the rest: exitIP > original name > hostIP
-	var info GeoInfo
-	if exitIP != "" && net.ParseIP(exitIP) != nil {
-		info = g.Resolve(exitIP)
-		// If the exit IP is also anycast (Cloudflare) -> mark as Anycast
-		if info.IsAnycast {
-			info.IsCIDR = isCIDR
-			newName = g.BuildName(info)
-			base, _ := splitFragment(raw)
-			return base + "#" + url.PathEscape(newName), newName
+// frontNames are the names a config presents on its way to the server: the
+// server's own, the Host header's, the TLS one — except REALITY's, which is
+// somebody else's site it hides behind.
+func (n *Node) frontNames() []string {
+	names := []string{n.Host}
+	if sp := n.stream(); sp != nil {
+		names = append(names, sp.Host2)
+		if sp.Security != "reality" {
+			names = append(names, sp.SNI)
 		}
 	}
+	return names
+}
 
-	// If the exit IP gave no country, try the original config name
-	if info.CountryISO == "" {
-		if origISO, origCountry := parseCountryFromName(origName); origISO != "" {
-			info.CountryISO = origISO
-			info.CountryName = origCountry
-		}
+// renameLink gives a link another name. A vmess link has its name inside, in
+// the JSON's "ps": v2rayN and v2rayNG cannot read one with "#name" after the
+// base64 at all. Every other link has it after the "#".
+func renameLink(raw, name string) string {
+	if !strings.HasPrefix(raw, "vmess://") {
+		return setNodeName(raw, name)
 	}
-
-	// Last fallback — the host IP
-	if info.CountryISO == "" && hostResolved {
-		info = hostInfo
+	body := base64Prefix(strings.TrimSpace(nodeBody(raw)[len("vmess://"):]))
+	decoded, err := ssDecodeBase64(body)
+	var fields map[string]json.RawMessage
+	if err != nil || json.Unmarshal([]byte(decoded), &fields) != nil {
+		return setNodeName(raw, name) // the URI form: vmess://uuid@host…
 	}
-
-	info.IsCIDR = isCIDR
-
-	if info.CountryISO == "" && !info.IsAnycast && !info.IsCIDR {
-		return raw, p.Name
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(name) != nil {
+		return setNodeName(raw, name)
 	}
-
-	newName = g.BuildName(info)
-
-	base, _ := splitFragment(raw)
-	return base + "#" + url.PathEscape(newName), newName
+	fields["ps"] = json.RawMessage(strings.TrimSpace(b.String()))
+	b.Reset()
+	if enc.Encode(fields) != nil {
+		return setNodeName(raw, name)
+	}
+	return "vmess://" + base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(b.String())))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -701,55 +541,6 @@ func initGeo() {
 	fmt.Println("🌍  Initializing GeoIP...")
 	geo = NewGeoResolver()
 	fmt.Println()
-}
-
-// geoRenameRaw renames a VLESS config fragment via the global geo resolver.
-// exitIP is the real exit IP. srcIsCIDR means the config came from a CIDR source.
-// Returns raw unchanged when renaming is turned off in settings.
-func geoRenameRaw(raw, exitIP string, srcIsCIDR bool) string {
-	if geo == nil || !renameEnabled() {
-		return raw
-	}
-	n, err := parseNode(raw)
-	if err != nil {
-		return raw
-	}
-	renamed, _ := geo.RenameVlessRaw(raw, renameShim(n), exitIP, srcIsCIDR)
-	return renamed
-}
-
-// renameShim projects any node into the minimal VlessParams RenameVlessRaw needs
-// (Name/Host + the Host2/SNI fields used for Cloudflare-by-domain detection), so
-// geo-renaming works for every protocol, not just VLESS.
-func renameShim(n *Node) *VlessParams {
-	p := &VlessParams{Name: n.Name, Host: n.Host}
-	switch n.Kind {
-	case KindVLESS:
-		if n.Vless != nil {
-			p.Host2, p.SNI = n.Vless.Host2, n.Vless.SNI
-		}
-	case KindTrojan:
-		if n.Trojan != nil {
-			p.Host2, p.SNI = n.Trojan.Host2, n.Trojan.SNI
-		}
-	case KindVMess:
-		if n.Vmess != nil {
-			p.Host2, p.SNI = n.Vmess.Host2, n.Vmess.SNI
-		}
-	case KindHysteria2:
-		if n.Hysteria2 != nil {
-			p.SNI = n.Hysteria2.SNI
-		}
-	case KindTUIC:
-		if n.TUIC != nil {
-			p.SNI = n.TUIC.SNI
-		}
-	case KindAnyTLS:
-		if n.AnyTLS != nil {
-			p.SNI = n.AnyTLS.SNI
-		}
-	}
-	return p
 }
 
 // reloadGeoDatabases re-reads the MMDB files (from the user-selected paths or the

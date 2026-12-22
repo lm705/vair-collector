@@ -4,9 +4,9 @@
 
 > ⚠️ 本翻译由 AI 生成，可能不够准确，请以[英文版本](README.md)为准。
 
-Vair Collector 从公开来源收集免费的代理配置——**VLESS、VMess、Trojan、Shadowsocks、Hysteria2、TUIC 和 AnyTLS**——测试其可用性与速度，并将最优的配置发布到 GitHub 仓库和/或本地文件。它是为 [**Vair**](https://github.com/lm705/vair) 客户端生成配置列表的配套工具。
+Vair Collector 从公开来源收集免费的代理配置——**VLESS、VMess、Trojan、Shadowsocks、Hysteria2、Hysteria、TUIC 和 AnyTLS**——测试其可用性与速度，并将最优的配置发布到 GitHub 仓库和/或本地文件。它是为 [**Vair**](https://github.com/lm705/vair) 客户端生成配置列表的配套工具。
 
-它以本地 Web 应用的形式运行在 `http://localhost:8080`，通过 [Xray-core](https://github.com/XTLS/Xray-core)（以及在需要时通过 [sing-box](https://github.com/SagerNet/sing-box) 处理 Hysteria2 / TUIC / AnyTLS）测试配置。
+它以本地 Web 应用的形式运行在 `http://localhost:8080`，通过 [Xray-core](https://github.com/XTLS/Xray-core)（以及在需要时通过 [sing-box](https://github.com/SagerNet/sing-box) 处理 Hysteria2 / Hysteria / TUIC / AnyTLS）测试配置。
 
 仅支持 **Windows**。
 
@@ -29,10 +29,10 @@ Vair Collector 从公开来源收集免费的代理配置——**VLESS、VMess�
 
 ## 功能
 
-- **协议** — VLESS、VMess、Trojan、Shadowsocks（xray）以及 Hysteria2、TUIC、AnyTLS（sing-box）。Auto Run 中的多选控制加载和测试哪些协议。
+- **协议** — VLESS、VMess、Trojan、Shadowsocks（xray）以及 Hysteria2、Hysteria（v1）、TUIC、AnyTLS、基于 ShadowTLS 的 Shadowsocks（sing-box）。Auto Run 中的多选控制加载和测试哪些协议。
 - **Config Sources** — 直接在界面中添加 / 删除 / 禁用 **URL 和本地文件**来源，并按分组标签整理；每一项在抓取后显示其贡献的配置数量。本地文件在每次运行时从磁盘重新读取。除分享链接列表（明文或 base64）外，来源也可以是 **Clash / mihomo 订阅**（带 `proxies:` 列表的 YAML）：每个代理会被转换为同一连接的分享链接；采集器不测试的类型（wireguard、socks5、http、ssr、snell 等）会被跳过，控制台会显示各跳过多少。
-- **引擎（Engines）** — 按 `xray` 和 `sing-box` 二进制文件在你电脑上的位置进行选择（Auto Run → Engines），并在此显示其版本。测试配置针对 **Xray-core 26.11.9** 和 **sing-box 1.14.5** 编写。xray 26 会拒绝一些在公开列表中仍很常见的链接——`allowInsecure`、指向公网地址且无 TLS 的 VLESS / Trojan、HTTP/2 与 QUIC 传输、旧的 Shadowsocks 加密方式——这些链接改由 sing-box 测试；两个引擎都无法运行的链接（例如指向公网地址、无 TLS 的 mKCP 上的 VLESS）会标注原因。支持新的链接参数：`pcs` / `vcn`（证书固定）、`ech`、`pqv`、VLESS `encryption`、xhttp `mode` / `extra`、gRPC `mode` / `authority`、`fm`（finalmask）、mKCP `headerType` / `seed`。
-- **按协议发布** — 写入你的 GitHub `owner/repo` 和/或本地文件，每个文件可有各自的协议子集（例如 VLESS → `vless_alive.txt`，Trojan + SS → `trojan_ss.txt`）。
+- **引擎（Engines）** — 按 `xray` 和 `sing-box` 二进制文件在你电脑上的位置进行选择（Auto Run → Engines），并在此显示其版本。测试配置针对 **Xray-core 26.11.9** 和 **sing-box 1.14.10** 编写。xray 26 会拒绝一些在公开列表中仍很常见的链接——`allowInsecure`、指向公网地址且无 TLS 的 VLESS / Trojan、HTTP/2 与 QUIC 传输、旧的 Shadowsocks 加密方式——这些链接改由 sing-box 测试；两个引擎都无法运行的链接（例如指向公网地址、无 TLS 的 mKCP 上的 VLESS）会标注原因。支持新的链接参数：`pcs` / `vcn`（证书固定）、`ech`、`pqv`、VLESS `encryption`、xhttp `mode` / `extra`、gRPC `mode` / `authority`、`fm`（finalmask）、mKCP `headerType` / `seed`、Hysteria2 端口跳跃（`mport`、`host:443,5000-6000`）与速率。
+- **按协议发布** — 写入你的 GitHub `owner/repo` 和/或本地文件，每个文件可有各自的协议子集（例如 VLESS → `vless_alive.txt`，Trojan + SS → `trojan_ss.txt`），并可有各自的订阅标题。
 - **Auto Run** — 定时执行 Fetch → Ping → Speed 循环，支持顺序或并行计时器。
 - **运行历史与快照** — 每次运行都会被保存；点击 **View** 可在新的只读标签页中打开其完整结果（Stage 1 / Stage 2 / Rename）。
 - **地理重命名** *（可选）* — 使用 GeoLite2 为配置加上国家旗帜（例如 `🇩🇪 Germany`）；在 **Auto Run → Rename configs** 中开启并选择数据库。
@@ -42,7 +42,7 @@ Vair Collector 从公开来源收集免费的代理配置——**VLESS、VMess�
 
 1. 下载最新[发行版](https://github.com/lm705/vair-collector/releases)并解压。
 2. 获取引擎：在该文件夹中运行 `powershell -ExecutionPolicy Bypass -File download-engines.ps1`——它会下载经过测试的 `xray.exe` 和 `sing-box.exe` 并校验其 SHA-256。也可以自行从 [Xray-core 发行版](https://github.com/XTLS/Xray-core/releases) 和 [sing-box 发行版](https://github.com/SagerNet/sing-box/releases) 下载放入。
-3. `sing-box.exe` 是可选的，但没有它就无法测试 Hysteria2 / TUIC / AnyTLS 以及 xray 拒绝的配置。
+3. `sing-box.exe` 是可选的，但没有它就无法测试 Hysteria2 / Hysteria / TUIC / AnyTLS 以及 xray 拒绝的配置。
 4. *（可选，用于国家旗帜）* 从 [MaxMind](https://www.maxmind.com/) 获取 `GeoLite2-Country.mmdb` 和 `GeoLite2-ASN.mmdb` — 将它们放在可执行文件旁边，或稍后在 **Auto Run → Rename configs** 中选择。
 5. 运行：
    ```
@@ -72,6 +72,7 @@ go test ./...
 - **Auto Run → Engines** — `xray.exe` 和 `sing-box.exe` 在你电脑上的位置。
 - **Auto Run → GitHub Publish** — 目标 `owner` / `repo`、你的个人访问令牌（PAT），以及一个或多个**各自带有协议子集的文件**（例如 VLESS → `vless_alive.txt`）。文件始终写入 `main` 分支；如果仓库没有该分支，则写入其默认分支。
 - **Auto Run → Save configs to a file** — 相同的按协议拆分文件，写入本地。
+- **订阅标题** — 每个发布文件的可选字段。填写后文件以 `# profile-title: <标题>` 开头，Vair、Hiddify 等客户端会以此名称显示该订阅。留空则没有这一行。
 
 所有设置都本地保存在：
 
@@ -94,7 +95,7 @@ Auto Run 标签页中的 **📁 Open folder** 按钮可打开该文件夹。该�
 
 ### 重命名的工作原理
 
-开启重命名后，每个发布配置的 `#名称` 会根据地理数据重新生成——连接部分本身绝不改动。对于每个配置，采集器按优先级组合多个信号：**出口 IP**（Ping 测试中测得的真实出口 IP，最可信），然后是**原始名称**（其中已有的旗帜表情或国家名），再然后是经 DNS 解析为 IP 的 **host**。
+开启重命名后，每个发布配置的名称会根据地理数据重新生成——连接本身绝不改动。名称即链接末尾的 `#名称`；VMess 则是链接内部的 `ps` 字段，因为 v2rayN 和 v2rayNG 无法读取后面带 `#名称` 的 VMess 链接。对于每个配置，采集器按优先级组合多个信号：**出口 IP**（Ping 测试中测得的真实出口 IP，最可信），然后是**原始名称**（其中已有的旗帜表情或国家名），再然后是经 DNS 解析为 IP 的 **host**。
 
 步骤：
 
@@ -102,12 +103,15 @@ Auto Run 标签页中的 **📁 Open folder** 按钮可打开该文件夹。该�
 2. **Anycast 检测** — 若服务器位于 CDN（见下文），名称变为 `☁️ Anycast`，因为 CDN 的出口 IP 无法归属到某一个国家。
 3. **国家** — 否则国家依次取自出口 IP（通过 GeoLite2-Country）、原始名称、主机 IP。对于明确标注俄罗斯的名称则原样信任，因为许多俄罗斯配置使用会被地理定位判错的外国提供商 IP。
 4. **组装** — `旗帜 + 国家 [+ CIDR]`，例如 `🇩🇪 Germany` 或 `🇷🇺 Russia [CIDR]`。国家名会规范化为统一的英文拼写（`Türkiye → Turkey`）。
+5. **排序** — 按名称，俄罗斯排在最后；同名配置中最快的在前。
+
+Rename 标签页和两种导出都走相同的步骤，因此显示的正是将要发布的内容。IPv6 服务器和出口 IP 也能识别。
 
 **Anycast 检测**在满足以下任一条件时将服务器标记为 `☁️ Anycast`：
 
 - 其 ASN 是已知的 anycast 自治系统（Cloudflare `13335` / `209242`）——需要 **GeoLite2-ASN**；
 - （无 ASN 数据库时）其 IP 落在内置的 Cloudflare 地址段内；
-- 其 host / SNI 以 `.workers.dev` 或 `.pages.dev` 结尾。
+- 其 host、Host 头或 SNI 以 `.workers.dev` 或 `.pages.dev` 结尾（REALITY 的 SNI 除外：那是服务器借以伪装的他人网站）。
 
 因此 GeoLite2-**Country** 决定旗帜与名称，GeoLite2-**ASN** 决定 anycast 检测——这也是两个数据库分别选择的原因。
 

@@ -1,8 +1,8 @@
 package main
 
 // singbox.go — probe configs for sing-box (written for 1.14; see
-// download-engines.ps1). sing-box owns the QUIC family (Hysteria2, TUIC) and
-// the Shadowsocks plugins it ships. Since xray 26 it also carries what xray now
+// download-engines.ps1). sing-box owns the QUIC family (Hysteria, Hysteria2,
+// TUIC), AnyTLS and the Shadowsocks plugins it ships. Since xray 26 it also carries what xray now
 // refuses but sing-box still runs — a config that turns the certificate check
 // off, VLESS/Trojan without TLS to a public address, the HTTP/2 and QUIC
 // transports, the Shadowsocks ciphers xray dropped — so the TCP family has
@@ -45,6 +45,17 @@ func singboxOutboundHysteria2(p *Hysteria2Params) map[string]interface{} {
 	if p.ObfsType != "" {
 		out["obfs"] = map[string]interface{}{"type": p.ObfsType, "password": p.ObfsPassword}
 	}
+	if ports := singboxServerPorts(p.Ports); len(ports) > 0 {
+		out["server_ports"] = ports
+	}
+	// With a speed given Hysteria2 sends at that rate (Brutal); without, it
+	// finds the rate itself (BBR).
+	if p.UpMbps > 0 {
+		out["up_mbps"] = p.UpMbps
+	}
+	if p.DownMbps > 0 {
+		out["down_mbps"] = p.DownMbps
+	}
 	return out
 }
 
@@ -76,7 +87,7 @@ func singboxOutboundTUIC(p *TuicParams) map[string]interface{} {
 
 func ssPluginSupportedBySingbox(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "v2ray-plugin", "obfs-local", "simple-obfs":
+	case "v2ray-plugin", "obfs-local", "simple-obfs", "shadow-tls":
 		return true
 	}
 	return false
@@ -131,6 +142,15 @@ func singboxOutboundShadowsocks(p *SSParams) map[string]interface{} {
 		"type": "shadowsocks", "tag": "proxy",
 		"server": p.Host, "server_port": p.Port, "method": method, "password": p.Password,
 	}
+	// ShadowTLS is not a plugin to sing-box but an outbound of its own, which
+	// this one dials through (singboxCompanions puts it in the config).
+	if isShadowTLSPlugin(p.PluginName) {
+		if _, ok := parseShadowTLSOpts(p.PluginOpts); !ok {
+			return nil
+		}
+		out["detour"] = shadowTLSTag
+		return out
+	}
 	if p.PluginName != "" {
 		out["plugin"] = singboxPluginName(p.PluginName)
 		if p.PluginOpts != "" {
@@ -147,7 +167,7 @@ func singboxOutboundShadowsocks(p *SSParams) map[string]interface{} {
 // xray's own transports (xhttp, mKCP — sing-box has no mKCP at all, so a VLESS
 // mKCP link without TLS to a public address can't run anywhere now; Vair
 // refuses it the same way), the raw "http" disguise over TLS, a finalmask, ECH
-// from a link, the
+// or the gRPC :authority from a link, the
 // certificate pin and name check (sing-box 1.14 pins public keys only), REALITY's
 // post-quantum check, and REALITY without its public key (there is no handshake
 // to make without it).
@@ -183,7 +203,7 @@ func singboxCarriesStream(sp *StreamParams) bool {
 	if sp.FinalMask != "" && !finalMaskClientOnly(sp.FinalMask) {
 		return false
 	}
-	return sp.ECH == "" && sp.PinnedCertSHA256 == "" && sp.VerifyCertName == ""
+	return sp.ECH == "" && sp.Authority == "" && sp.PinnedCertSHA256 == "" && sp.VerifyCertName == ""
 }
 
 // fragmentsTLSHello reports whether a finalmask splits the TLS ClientHello.
@@ -257,11 +277,16 @@ func singboxTLS(sp *StreamParams, host string) map[string]interface{} {
 			tls["alpn"] = a
 		}
 	}
-	fp := strings.ToLower(sp.Fingerprint)
-	if !singboxFingerprints[fp] {
-		fp = defaultFingerprint
+	// Not over QUIC, whose handshake is QUIC's own: sing-box refuses to dial
+	// with uTLS there ("unsupported usage for uTLS"), after a config check that
+	// passes.
+	if sp.Network != "quic" {
+		fp := strings.ToLower(sp.Fingerprint)
+		if !singboxFingerprints[fp] {
+			fp = defaultFingerprint
+		}
+		tls["utls"] = map[string]interface{}{"enabled": true, "fingerprint": fp}
 	}
-	tls["utls"] = map[string]interface{}{"enabled": true, "fingerprint": fp}
 	// A link whose finalmask fragments the TLS ClientHello asks for exactly what
 	// sing-box's own "fragment" does (finalMaskClientOnly let it through).
 	if sp.Security == "tls" && fragmentsTLSHello(sp.FinalMask) {
@@ -324,7 +349,10 @@ func singboxTransport(sp *StreamParams) map[string]interface{} {
 		}
 		return t
 	case "httpupgrade":
-		t := map[string]interface{}{"type": "httpupgrade", "path": firstNonEmpty(sp.Path, "/")}
+		// "?ed=N" is xray's early data here too, and sing-box has none for this
+		// transport: it would send it to the server as part of the path.
+		path, _ := splitEarlyData(firstNonEmpty(sp.Path, "/"))
+		t := map[string]interface{}{"type": "httpupgrade", "path": path}
 		if sp.Host2 != "" {
 			t["host"] = sp.Host2
 		}
@@ -407,7 +435,9 @@ func singboxOutboundVmess(p *VmessParams) map[string]interface{} {
 		"type": "vmess", "tag": "proxy",
 		"server": p.Host, "server_port": p.Port, "uuid": p.UUID, "alter_id": p.AlterID,
 	}
-	if p.Scy != "" {
+	// xray takes a cipher it does not know for "auto"; sing-box stops on it.
+	switch p.Scy {
+	case "auto", "none", "zero", "aes-128-gcm", "chacha20-poly1305", "aes-128-cfb":
 		out["security"] = p.Scy
 	}
 	if tls := singboxTLS(&p.StreamParams, p.Host); tls != nil {
@@ -432,6 +462,8 @@ func singboxOutboundForNode(n *Node) map[string]interface{} {
 		return singboxOutboundTUIC(n.TUIC)
 	case KindAnyTLS:
 		return singboxOutboundAnyTLS(n.AnyTLS)
+	case KindHysteria:
+		return singboxOutboundHysteria(n.Hysteria)
 	case KindSS:
 		return singboxOutboundShadowsocks(n.SS)
 	case KindVLESS:
@@ -445,7 +477,8 @@ func singboxOutboundForNode(n *Node) map[string]interface{} {
 }
 
 // buildSingboxTestConfig builds a probe config: one HTTP inbound + the node's
-// proxy outbound (+ direct). Returns nil when sing-box can't carry the node.
+// proxy outbound (+ direct, + the ShadowTLS one it dials through). Returns nil
+// when sing-box can't carry the node.
 func buildSingboxTestConfig(n *Node, httpPort int) map[string]interface{} {
 	out := singboxOutboundForNode(n)
 	if out == nil {
@@ -456,9 +489,9 @@ func buildSingboxTestConfig(n *Node, httpPort int) map[string]interface{} {
 		"inbounds": []interface{}{
 			map[string]interface{}{"type": "http", "tag": "http-in", "listen": "127.0.0.1", "listen_port": httpPort},
 		},
-		"outbounds": []interface{}{
+		"outbounds": append([]interface{}{
 			out,
 			map[string]interface{}{"type": "direct", "tag": "direct"},
-		},
+		}, singboxCompanions(n)...),
 	}
 }

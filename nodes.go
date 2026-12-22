@@ -12,6 +12,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -31,6 +32,7 @@ const (
 	KindTrojan    NodeKind = "trojan"
 	KindSS        NodeKind = "ss" // includes SS2022 (distinguished by method)
 	KindHysteria2 NodeKind = "hysteria2"
+	KindHysteria  NodeKind = "hysteria" // v1
 	KindTUIC      NodeKind = "tuic"
 	KindAnyTLS    NodeKind = "anytls"
 )
@@ -52,6 +54,7 @@ type Node struct {
 	Trojan    *TrojanParams
 	SS        *SSParams
 	Hysteria2 *Hysteria2Params
+	Hysteria  *HysteriaParams // v1
 	TUIC      *TuicParams
 	AnyTLS    *AnyTLSParams
 }
@@ -75,7 +78,7 @@ func (n *Node) stream() *StreamParams {
 
 // nodeSchemes lists the URL schemes recognised as proxy nodes.
 var nodeSchemes = []string{
-	"vless://", "vmess://", "trojan://", "ss://", "hysteria2://", "hy2://", "tuic://", "anytls://",
+	"vless://", "vmess://", "trojan://", "ss://", "hysteria2://", "hy2://", "hysteria://", "tuic://", "anytls://",
 }
 
 // looksLikeNodeURL reports whether a (trimmed) line starts with a known scheme.
@@ -107,39 +110,26 @@ func schemeProtocol(raw string) string {
 		return string(KindTUIC)
 	case strings.HasPrefix(raw, "anytls://"):
 		return string(KindAnyTLS)
+	case strings.HasPrefix(raw, "hysteria://"):
+		return string(KindHysteria)
 	}
 	return ""
 }
 
-// splitFragment splits a node URL into the part before the '#name' fragment and
-// the decoded name. Strip the fragment BEFORE url.Parse so a malformed name
-// (e.g. a bad percent-escape like "%2v" that some feeds produce) can't fail the
-// whole parse and drop an otherwise-valid config.
-func splitFragment(raw string) (base, name string) {
-	if i := strings.IndexByte(raw, '#'); i >= 0 {
-		base = raw[:i]
-		if dec, err := url.QueryUnescape(raw[i+1:]); err == nil {
-			name = dec
-		} else {
-			name = raw[i+1:]
-		}
-		return base, name
-	}
-	return raw, ""
-}
-
-// nodeBody strips the URL fragment (everything from the LAST '#' on). Used where
-// a malformed query might itself contain a '#'.
-func nodeBody(raw string) string {
-	if i := strings.LastIndex(raw, "#"); i >= 0 {
-		return raw[:i]
-	}
-	return raw
-}
-
-// parseNode dispatches to the per-protocol parser by URL scheme.
+// parseNode reads a link of any protocol the collector tests.
 func parseNode(raw string) (*Node, error) {
-	raw = strings.TrimSpace(raw)
+	n, err := parseByScheme(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, err
+	}
+	if n.Port < 1 || n.Port > 65535 {
+		return nil, fmt.Errorf("port %d is out of range", n.Port)
+	}
+	return n, nil
+}
+
+// parseByScheme picks the protocol's parser by the link's scheme.
+func parseByScheme(raw string) (*Node, error) {
 	switch {
 	case strings.HasPrefix(raw, "vless://"):
 		p, err := parseVless(raw)
@@ -185,6 +175,12 @@ func parseNode(raw string) (*Node, error) {
 			return nil, err
 		}
 		return &Node{Kind: KindAnyTLS, Raw: raw, Name: p.Name, Host: p.Host, Port: p.Port, Network: p.Network, Security: p.Security, AnyTLS: p}, nil
+	case strings.HasPrefix(raw, "hysteria://"):
+		p, err := parseHysteria(raw)
+		if err != nil {
+			return nil, err
+		}
+		return &Node{Kind: KindHysteria, Raw: raw, Name: p.Name, Host: p.Host, Port: p.Port, Network: p.Network, Security: p.Security, Hysteria: p}, nil
 	}
 	return nil, fmt.Errorf("unsupported URL scheme")
 }
@@ -264,7 +260,7 @@ func parseStreamQuery(q url.Values, defSecurity string) StreamParams {
 			truthy(q.Get("allow_insecure")),
 		PinnedCertSHA256: get("pcs"),
 		VerifyCertName:   get("vcn"),
-		ECH:              get("ech"),
+		ECH:              strings.ReplaceAll(get("ech"), " ", "+"), // "domain+https://…", or base64: a "+" in both, never a space
 
 		PublicKey:     get("pbk"),
 		ShortID:       get("sid"),
@@ -331,6 +327,9 @@ func parseVless(raw string) (*VlessParams, error) {
 	}
 	p := &VlessParams{Raw: raw}
 	p.UUID = u.User.Username()
+	if p.UUID == "" {
+		return nil, fmt.Errorf("empty uuid")
+	}
 	p.Host = u.Hostname()
 	if p.Host == "" {
 		return nil, fmt.Errorf("empty host")
@@ -344,7 +343,7 @@ func parseVless(raw string) (*VlessParams, error) {
 	if p.Name == "" {
 		p.Name = fmt.Sprintf("%s:%d", p.Host, p.Port)
 	}
-	q := u.Query()
+	q := parseQuery(u.RawQuery)
 	p.StreamParams = parseStreamQuery(q, "none")
 	p.Flow = strings.TrimSpace(q.Get("flow"))
 	p.Encryption = strings.TrimSpace(q.Get("encryption"))
@@ -375,33 +374,22 @@ func parseTrojan(raw string) (*TrojanParams, error) {
 	if !strings.HasPrefix(raw, "trojan://") {
 		return nil, fmt.Errorf("not a trojan URL")
 	}
-	// Hand-parse: real-world trojan passwords contain characters ('#','?','@',…)
-	// that break net/url. Grammar: PASSWORD @ HOST[:PORT] [? QUERY] [# NAME].
-	body := raw[len("trojan://"):]
-
-	var fragment string
-	if qIdx := strings.Index(body, "?"); qIdx >= 0 {
-		if h := strings.Index(body[qIdx:], "#"); h >= 0 {
-			fragment = body[qIdx+h+1:]
-			body = body[:qIdx+h]
+	// Taken apart by hand, not by net/url: a trojan password is met with "#",
+	// "?", "<", "[" and "'" in it, as in 8r<[9'l6hAO#8ZQi@host:port?…#Name,
+	// and url.Parse then puts the name and the password in the wrong place.
+	base, name := splitFragment(raw)
+	body := base[len("trojan://"):]
+	password, hostport, rawQuery, ok := splitAuthority(body)
+	if !ok {
+		// No port after the host, or something glued to it: the query starts
+		// at the first "?", the password ends at the last "@".
+		body, rawQuery, _ = strings.Cut(body, "?")
+		at := strings.LastIndex(body, "@")
+		if at < 0 {
+			return nil, fmt.Errorf("missing '@' in trojan URL")
 		}
-	} else if h := strings.LastIndex(body, "#"); h >= 0 {
-		fragment = body[h+1:]
-		body = body[:h]
+		password, hostport = body[:at], body[at+1:]
 	}
-
-	var rawQuery string
-	if qIdx := strings.Index(body, "?"); qIdx >= 0 {
-		rawQuery = body[qIdx+1:]
-		body = body[:qIdx]
-	}
-
-	atIdx := strings.LastIndex(body, "@")
-	if atIdx < 0 {
-		return nil, fmt.Errorf("missing '@' in trojan URL")
-	}
-	password := body[:atIdx]
-	hostport := body[atIdx+1:]
 	if password == "" {
 		return nil, fmt.Errorf("empty password")
 	}
@@ -430,19 +418,12 @@ func parseTrojan(raw string) (*TrojanParams, error) {
 		port = n
 	}
 
-	q, _ := url.ParseQuery(rawQuery)
-
-	name := fragment
-	if dec, err := url.PathUnescape(name); err == nil {
-		name = dec
-	}
-
 	p := &TrojanParams{Raw: raw, Password: password, Host: host, Port: port, Name: name}
 	if p.Name == "" {
 		p.Name = fmt.Sprintf("%s:%d", p.Host, p.Port)
 	}
 	// Trojan defaults to TLS (its whole reason for existing).
-	p.StreamParams = parseStreamQuery(q, "tls")
+	p.StreamParams = parseStreamQuery(parseQuery(rawQuery), "tls")
 	return p, nil
 }
 
@@ -487,17 +468,14 @@ func parseVmess(raw string) (*VmessParams, error) {
 	if !strings.HasPrefix(raw, "vmess://") {
 		return nil, fmt.Errorf("not a vmess URL")
 	}
-	body := strings.TrimSpace(nodeBody(raw[len("vmess://"):]))
-	frag := ""
-	if i := strings.LastIndex(raw, "#"); i >= 0 {
-		if dec, err := url.QueryUnescape(raw[i+1:]); err == nil {
-			frag = dec
-		}
-	}
+	// The name after "#" is the one a rename writes: it wins over the "ps"
+	// inside the JSON.
+	base, frag := splitFragment(raw)
+	body := strings.TrimSpace(base[len("vmess://"):])
 	if p, err := tryParseVmessBase64(raw, body, frag); err == nil {
 		return p, nil
 	}
-	return tryParseVmessStandardURI(raw, frag)
+	return tryParseVmessStandardURI(raw, base, frag)
 }
 
 // vmessSecurity folds the transport-security spellings of a vmess link to
@@ -526,7 +504,10 @@ func tryParseVmessBase64(raw, body, fragName string) (*VmessParams, error) {
 		return nil, fmt.Errorf("vmess base64: %w", err)
 	}
 	var l vmessLink
-	if err := json.Unmarshal(decoded, &l); err != nil {
+	// A field of another type ("ps": 123, a host written as a list) is skipped
+	// and the rest is read: one such field is not a reason to lose the server.
+	var mistyped *json.UnmarshalTypeError
+	if err := json.Unmarshal(decoded, &l); err != nil && !errors.As(err, &mistyped) {
 		return nil, fmt.Errorf("vmess json: %w", err)
 	}
 	if l.ID == "" || l.Add == "" {
@@ -583,8 +564,7 @@ func tryParseVmessBase64(raw, body, fragName string) (*VmessParams, error) {
 	return p, nil
 }
 
-func tryParseVmessStandardURI(raw, fragName string) (*VmessParams, error) {
-	base, _ := splitFragment(raw)
+func tryParseVmessStandardURI(raw, base, fragName string) (*VmessParams, error) {
 	u, err := url.Parse(base)
 	if err != nil {
 		return nil, fmt.Errorf("vmess url.Parse: %w", err)
@@ -603,7 +583,7 @@ func tryParseVmessStandardURI(raw, fragName string) (*VmessParams, error) {
 	} else if p.Port, err = strconv.Atoi(port); err != nil {
 		return nil, fmt.Errorf("vmess bad port: %w", err)
 	}
-	q := u.Query()
+	q := parseQuery(u.RawQuery)
 	sp := parseStreamQuery(q, "none")
 	// A VMess URI sometimes carries `security` and sometimes `encryption` for
 	// the same thing, depending on what produced it — accept either.
@@ -612,6 +592,9 @@ func tryParseVmessStandardURI(raw, fragName string) (*VmessParams, error) {
 		sec = q.Get("encryption")
 	}
 	sp.Security = vmessSecurity(sec)
+	// VMess has no REALITY: whatever its link says, the stream is TLS or
+	// nothing, so REALITY's keys are not read off it.
+	sp.PublicKey, sp.ShortID, sp.SpiderX, sp.Mldsa65Verify = "", "", "", ""
 	p.StreamParams = sp
 	p.Scy = strings.ToLower(q.Get("scy"))
 	if p.Scy == "" {
@@ -705,22 +688,10 @@ func parseShadowsocks(raw string) (*SSParams, error) {
 	if !strings.HasPrefix(raw, "ss://") {
 		return nil, fmt.Errorf("not a ss URL")
 	}
-	body := raw[len("ss://"):]
-
-	name := ""
-	if i := strings.LastIndex(body, "#"); i >= 0 {
-		if dec, err := url.QueryUnescape(body[i+1:]); err == nil {
-			name = dec
-		} else {
-			name = body[i+1:]
-		}
-		body = body[:i]
-	}
-
-	queryStr := ""
-	if i := strings.Index(body, "?"); i >= 0 {
-		queryStr = body[i+1:]
-		body = body[:i]
+	base, name := splitFragment(raw)
+	body, queryStr, _ := strings.Cut(base[len("ss://"):], "?")
+	if user, server, q, ok := splitAuthority(base[len("ss://"):]); ok && user != "" {
+		body, queryStr = user+"@"+server, q // a "?" in the password is not the query
 	}
 	body = strings.TrimSuffix(body, "/")
 
@@ -744,7 +715,8 @@ func parseShadowsocks(raw string) (*SSParams, error) {
 		p.Port = port
 
 		userDecoded := userinfo
-		if dec, err := url.QueryUnescape(userinfo); err == nil {
+		// A "+" stays one: it is base64's, or a Shadowsocks 2022 key's.
+		if dec, err := url.PathUnescape(userinfo); err == nil {
 			userDecoded = dec
 		}
 		if m, pw, ok := splitMethodPassword(userDecoded); ok {
@@ -873,6 +845,9 @@ type Hysteria2Params struct {
 	ObfsType     string
 	ObfsPassword string
 	PinSHA256    string // certificate pin — parsed for identity; sing-box 1.14 can't pin a whole certificate
+	Ports        string // port hopping (mport=, ports= or the address itself): "20000-30000,443"
+	UpMbps       int    // the line's speed (up=, down=): Brutal at this rate instead of BBR; 0 = not given
+	DownMbps     int
 	Network      string // UI: always "quic"
 	Security     string // UI: always "tls"
 }
@@ -886,6 +861,7 @@ func parseHysteria2(raw string) (*Hysteria2Params, error) {
 		raw = "hysteria2://" + strings.TrimPrefix(raw, "hy2://")
 	}
 	base, name := splitFragment(raw)
+	base, hop := splitMultiPort(base)
 	u, err := url.Parse(base)
 	if err != nil {
 		return nil, fmt.Errorf("url.Parse: %w", err)
@@ -914,7 +890,7 @@ func parseHysteria2(raw string) (*Hysteria2Params, error) {
 	if p.Name == "" {
 		p.Name = fmt.Sprintf("%s:%d", p.Host, p.Port)
 	}
-	q := u.Query()
+	q := parseQuery(u.RawQuery)
 	get := func(k string) string { return strings.TrimSpace(q.Get(k)) }
 	p.SNI = firstNonEmpty(get("sni"), get("peer"))
 	p.ALPN = get("alpn")
@@ -922,7 +898,32 @@ func parseHysteria2(raw string) (*Hysteria2Params, error) {
 	p.ObfsType = strings.ToLower(get("obfs"))
 	p.ObfsPassword = firstNonEmpty(q.Get("obfs-password"), q.Get("obfsParam"))
 	p.PinSHA256 = get("pinSHA256")
+	p.UpMbps = hysteriaMbps(firstNonEmpty(get("up"), get("upmbps")), 0)
+	p.DownMbps = hysteriaMbps(firstNonEmpty(get("down"), get("downmbps")), 0)
+	p.Ports = firstNonEmpty(get("mport"), get("ports"), hop)
 	return p, nil
+}
+
+// splitMultiPort takes port hopping out of the address, where Hysteria's own
+// link scheme writes it (host:443,20000-30000): the link with the first port
+// alone, and the whole list. A link with one port is returned as it is.
+func splitMultiPort(base string) (single, ports string) {
+	start := strings.Index(base, "://") + len("://")
+	end := len(base)
+	if i := strings.IndexAny(base[start:], "/?"); i >= 0 {
+		end = start + i
+	}
+	colon := strings.LastIndexByte(base[start:end], ':')
+	if colon < 0 {
+		return base, ""
+	}
+	colon += start
+	ports = base[colon+1 : end]
+	i := strings.IndexAny(ports, ",-")
+	if i <= 0 || strings.Trim(ports, "0123456789,-") != "" {
+		return base, ""
+	}
+	return base[:colon+1] + ports[:i] + base[end:], ports
 }
 
 // ─────────────────────────── TUIC ───────────────────────────────
@@ -976,7 +977,7 @@ func parseTuic(raw string) (*TuicParams, error) {
 	if p.Name == "" {
 		p.Name = fmt.Sprintf("%s:%d", p.Host, p.Port)
 	}
-	q := u.Query()
+	q := parseQuery(u.RawQuery)
 	get := func(k string) string { return strings.TrimSpace(q.Get(k)) }
 	p.SNI = get("sni")
 	p.ALPN = get("alpn")

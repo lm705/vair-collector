@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"sort"
 	"strings"
 )
 
@@ -132,79 +131,6 @@ func putGithubFile(owner, repo, branch, file, pat, text string, count int) error
 	return nil
 }
 
-// renderPublishConfigs selects, dedups, renames and sorts the configs for one
-// output file and returns the final text plus the config count. minSpeedMBps > 0
-// keeps only fast-enough SpeedOK configs; 0 keeps every PingOK config. protoSet
-// (nil = all) restricts to a protocol subset. Sorted by name, Russia last.
-func renderPublishConfigs(minSpeedMBps float64, protoSet map[string]bool) (string, int, error) {
-	app.mu.RLock()
-	ents := make([]*ConfigEntry, len(app.entries))
-	copy(ents, app.entries)
-	app.mu.RUnlock()
-
-	var toPublish []ConfigEntry
-	for _, e := range ents {
-		s := e.snap()
-		if protoSet != nil && !protoSet[s.Protocol] {
-			continue
-		}
-		if minSpeedMBps > 0 {
-			if s.SpeedStatus == SpeedOK && s.SpeedMBps >= minSpeedMBps {
-				toPublish = append(toPublish, s)
-			}
-		} else {
-			if s.Status == PingOK && s.Delay > 0 {
-				toPublish = append(toPublish, s)
-			}
-		}
-	}
-
-	type namedConfig struct {
-		renamed string
-		name    string
-	}
-	seen := make(map[string]struct{})
-	var named []namedConfig
-	for _, e := range toPublish {
-		// Canonical dedup: same server+params collapse regardless of param order.
-		key := canonicalKey(e.Raw)
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-
-		r := geoRenameRaw(e.Raw, e.ExitIP, isSrcCIDR(e.SrcIdx))
-		n := r
-		if idx := strings.LastIndex(r, "#"); idx >= 0 {
-			n = urlDecode(r[idx+1:])
-		}
-		named = append(named, namedConfig{renamed: r, name: n})
-	}
-
-	sort.SliceStable(named, func(i, j int) bool {
-		iRU := strings.Contains(named[i].name, "Russia")
-		jRU := strings.Contains(named[j].name, "Russia")
-		if iRU != jRU {
-			return !iRU // Russia → to the end
-		}
-		return named[i].name < named[j].name
-	})
-
-	if len(named) == 0 {
-		if minSpeedMBps > 0 {
-			return "", 0, fmt.Errorf("no configs with speed ≥ %.1f MB/s", minSpeedMBps)
-		}
-		return "", 0, fmt.Errorf("no alive configs to publish")
-	}
-
-	var sb strings.Builder
-	for _, nc := range named {
-		sb.WriteString(nc.renamed)
-		sb.WriteByte('\n')
-	}
-	return sb.String(), len(named), nil
-}
-
 // saveConfigsToFile writes each local target's protocol-filtered configs to its
 // file. Returns the total configs written and a combined error (targets are
 // independent — one failing/empty file doesn't stop the rest).
@@ -216,7 +142,7 @@ func saveConfigsToFile(targets []PublishTarget, minSpeedMBps float64) (int, erro
 		if path == "" {
 			continue
 		}
-		text, count, err := renderPublishConfigs(minSpeedMBps, protoSetOf(t.Protocols))
+		text, count, err := renderTarget(t, minSpeedMBps)
 		if err != nil {
 			errs = append(errs, path+": "+err.Error())
 			continue
@@ -251,7 +177,7 @@ func publishToGithub(minSpeedMBps float64) (int, error) {
 		if file == "" {
 			continue
 		}
-		text, count, err := renderPublishConfigs(minSpeedMBps, protoSetOf(t.Protocols))
+		text, count, err := renderTarget(t, minSpeedMBps)
 		if err != nil {
 			errs = append(errs, file+": "+err.Error())
 			continue

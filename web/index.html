@@ -217,6 +217,7 @@ table.ctbl td{padding:4px 8px;vertical-align:middle}
 .pb-ss{color:#60a5fa;border-color:rgba(96,165,250,.4);background:rgba(96,165,250,.08)}
 .pb-hysteria2{color:#c084fc;border-color:rgba(192,132,252,.4);background:rgba(192,132,252,.08)}
 .pb-tuic{color:#22d3ee;border-color:rgba(34,211,238,.4);background:rgba(34,211,238,.08)}
+.pb-hysteria{color:#f472b6;border-color:rgba(244,114,182,.4);background:rgba(244,114,182,.08)}
 .pb-anytls{color:#fb923c;border-color:rgba(251,146,60,.4);background:rgba(251,146,60,.08)}
 .tfbar{display:flex;gap:4px;flex-wrap:wrap;align-items:center}
 .tfchip{all:unset;cursor:pointer;font-family:var(--font);font-size:8px;font-weight:700;padding:2px 7px;border-radius:3px;border:1px solid var(--border2);color:var(--dim);text-transform:uppercase;letter-spacing:.03em;white-space:nowrap}
@@ -424,7 +425,7 @@ input[type=number]{-moz-appearance:textfield}
   <div class="hbtns" id="btns-p2" style="display:none">
     <button class="btn purple" id="btn-speed"      onclick="doSpeedAll()" disabled>▶ Run Speed Test</button>
     <button class="btn red"    id="btn-speed-stop" onclick="doSpeedStop()" disabled>⏹ Stop</button>
-    <button class="btn teal"   id="btn-speed-exp"  onclick="doExportSpeed()" disabled title="Export speed-ok configs sorted by MB/s">⬇ Export</button>
+    <button class="btn teal"   id="btn-speed-exp"  onclick="doExportSpeed()" disabled title="Export speed-ok configs by country, the fastest first">⬇ Export</button>
   </div>
   <!-- Theme switcher (always top-right, independent of the active tab) -->
   <button class="btn ghost" id="btn-theme" onclick="toggleTheme()" title="Switch to light theme" style="flex-shrink:0;margin-left:6px;font-size:13px;line-height:1">🌙</button>
@@ -637,7 +638,7 @@ input[type=number]{-moz-appearance:textfield}
     <div class="sched-card">
       <div class="scard-hdr">⚙ Engines</div>
       <div class="scard-body" style="display:flex;flex-direction:column;gap:10px">
-        <span style="font-size:9px;color:var(--dim);line-height:1.5">Select the engine binaries on your computer. <b style="color:var(--text)">xray</b> tests VLESS / VMess / Trojan / Shadowsocks; <b style="color:var(--text)">sing-box</b> adds Hysteria2 / TUIC / AnyTLS and runs the configs xray 26 refuses (allowInsecure, VLESS / Trojan without TLS to a public address, HTTP/2 transport, old Shadowsocks ciphers and plugins). Empty = the binary passed on the command line / auto-detected. Get the tested versions with <code>download-engines.ps1</code>.</span>
+        <span style="font-size:9px;color:var(--dim);line-height:1.5">Select the engine binaries on your computer. <b style="color:var(--text)">xray</b> tests VLESS / VMess / Trojan / Shadowsocks; <b style="color:var(--text)">sing-box</b> adds Hysteria / Hysteria2 / TUIC / AnyTLS and runs the configs xray 26 refuses (allowInsecure, VLESS / Trojan without TLS to a public address, HTTP/2 transport, old Shadowsocks ciphers and plugins). Empty = the binary passed on the command line / auto-detected. Get the tested versions with <code>download-engines.ps1</code>.</span>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span class="sched-lbl" style="margin-bottom:0;width:80px;flex-shrink:0">xray</span>
           <span id="engine-xray-status" style="font-size:10px;color:var(--dim);flex:1;min-width:120px">…</span>
@@ -1466,8 +1467,8 @@ function setSort(m) {
 }
 
 // ── Protocol (type) badge + shared multi-select type filter ─────────────────
-const PROTO_SHORT = { vless:'VLESS', vmess:'VMess', trojan:'Trojan', ss:'SS', hysteria2:'HY2', tuic:'TUIC', anytls:'AnyTLS' };
-const TYPE_FILTER_PROTOS = ['vless','vmess','trojan','ss','hysteria2','tuic','anytls'];
+const PROTO_SHORT = { vless:'VLESS', vmess:'VMess', trojan:'Trojan', ss:'SS', hysteria2:'HY2', hysteria:'HY1', tuic:'TUIC', anytls:'AnyTLS' };
+const TYPE_FILTER_PROTOS = ['vless','vmess','trojan','ss','hysteria2','hysteria','tuic','anytls'];
 let protoFilter = new Set(); // empty = all protocols shown
 
 function protoBadge(proto) {
@@ -2007,7 +2008,7 @@ let schedGithub    = false;  // false = no publish
 let schedSaveFile  = false;  // false = no local file save
 let schedRename    = true;   // GeoIP config renaming (default on)
 let protoEnabled   = {};     // protocol name -> enabled (which configs to load/test)
-let allProtocols   = ['vless','vmess','trojan','ss','hysteria2','tuic','anytls'];
+let allProtocols   = ['vless','vmess','trojan','ss','hysteria2','hysteria','tuic','anytls'];
 let singboxAvailable = false; // whether Hysteria2 / TUIC / AnyTLS can be tested
 let schedLoading   = false;  // suppress persistence while populating from settings
 
@@ -2162,9 +2163,9 @@ function clearEngine(kind) {
 }
 
 // ── Protocols to load & test (multi-select) ─────────────────────────────────
-const PROTO_LABELS = { vless:'VLESS', vmess:'VMess', trojan:'Trojan', ss:'Shadowsocks', hysteria2:'Hysteria2', tuic:'TUIC', anytls:'AnyTLS' };
+const PROTO_LABELS = { vless:'VLESS', vmess:'VMess', trojan:'Trojan', ss:'Shadowsocks', hysteria2:'Hysteria2', hysteria:'Hysteria', tuic:'TUIC', anytls:'AnyTLS' };
 // Protocols that require the sing-box engine (disabled when it isn't available).
-const PROTO_NEEDS_SINGBOX = { hysteria2:true, tuic:true, anytls:true };
+const PROTO_NEEDS_SINGBOX = { hysteria2:true, hysteria:true, tuic:true, anytls:true };
 
 function renderProtocols() {
   const box = document.getElementById('sched-protocols');
@@ -2191,7 +2192,7 @@ function renderProtocols() {
   if (note) {
     note.textContent = singboxAvailable
       ? 'Only the selected protocols are fetched and tested.'
-      : 'Hysteria2 / TUIC / AnyTLS need sing-box (start with: vair-collector.exe xray.exe sing-box.exe).';
+      : 'Hysteria / Hysteria2 / TUIC / AnyTLS need sing-box (start with: vair-collector.exe xray.exe sing-box.exe).';
   }
 }
 
@@ -2209,8 +2210,8 @@ function toggleProtocol(p) {
 }
 
 // ── Publish targets (protocol → file) for GitHub and local files ────────────
-let ghTargets   = [];  // [{file, protocols:[]}] — GitHub repo files
-let fileTargets = [];  // [{file, protocols:[]}] — local files
+let ghTargets   = [];  // [{file, title, protocols:[]}] — GitHub repo files
+let fileTargets = [];  // [{file, title, protocols:[]}] — local files
 
 // A target with no protocols means "all". targetProtoOn reflects that visually.
 function targetProtoOn(t, p) {
@@ -2250,6 +2251,14 @@ function renderTargets(containerId, targets, save) {
     del.onclick = () => { targets.splice(idx, 1); renderTargets(containerId, targets, save); save(); };
     top.appendChild(del);
     row.appendChild(top);
+    const title = document.createElement('input');
+    title.className = 'sched-in'; title.type = 'text'; title.value = t.title || '';
+    title.placeholder = 'subscription title (optional): the file starts with "# profile-title: …"';
+    title.title = 'The name clients (Vair, Hiddify, Happ, v2RayTun…) show for this subscription. Empty = no such line.';
+    title.style.cssText = 'width:100%;box-sizing:border-box;text-align:left';
+    title.autocomplete = 'off'; title.maxLength = 100;
+    title.onchange = () => { t.title = title.value.trim(); save(); };
+    row.appendChild(title);
     const chips = document.createElement('div');
     chips.style.cssText = 'display:flex;gap:4px;flex-wrap:wrap';
     allProtocols.forEach(p => {
@@ -2272,11 +2281,11 @@ function renderTargets(containerId, targets, save) {
 
 function renderGhTargets()   { renderTargets('gh-targets', ghTargets, saveTestingSettings); }
 function renderFileTargets() { renderTargets('file-targets', fileTargets, saveSchedule); }
-function addGhTarget()   { ghTargets.push({ file: '', protocols: [] });   renderGhTargets(); }
-function addFileTarget() { fileTargets.push({ file: '', protocols: [] }); renderFileTargets(); }
+function addGhTarget()   { ghTargets.push({ file: '', title: '', protocols: [] });   renderGhTargets(); }
+function addFileTarget() { fileTargets.push({ file: '', title: '', protocols: [] }); renderFileTargets(); }
 function targetsForSave(targets) {
   return targets.filter(t => (t.file || '').trim())
-                .map(t => ({ file: t.file.trim(), protocols: (t.protocols || []).slice() }));
+                .map(t => ({ file: t.file.trim(), title: (t.title || '').trim(), protocols: (t.protocols || []).slice() }));
 }
 
 // Schedule settings are persisted (so they survive a page reload) via a
@@ -2582,7 +2591,7 @@ function loadSettingsUI() {
     set('set-snapshot-keep',  s.snapshot_keep);
     // GitHub publish targets (protocol → file). Backend always returns ≥1.
     ghTargets = Array.isArray(s.github_targets) && s.github_targets.length
-      ? s.github_targets.map(t => ({ file: t.file || '', protocols: Array.isArray(t.protocols) ? t.protocols : [] }))
+      ? s.github_targets.map(t => ({ file: t.file || '', title: t.title || '', protocols: Array.isArray(t.protocols) ? t.protocols : [] }))
       : [{ file: 'alive.txt', protocols: [] }];
     renderGhTargets();
     updateGhDest();
@@ -2596,7 +2605,7 @@ function loadSettingsUI() {
     set('sched-file-min-speed', sc.file_min_speed_mbps != null ? sc.file_min_speed_mbps : (sc.min_speed_mbps != null ? sc.min_speed_mbps : 5));
     // Local file targets (protocol → file), migrating a legacy single path.
     fileTargets = Array.isArray(sc.file_targets) && sc.file_targets.length
-      ? sc.file_targets.map(t => ({ file: t.file || '', protocols: Array.isArray(t.protocols) ? t.protocols : [] }))
+      ? sc.file_targets.map(t => ({ file: t.file || '', title: t.title || '', protocols: Array.isArray(t.protocols) ? t.protocols : [] }))
       : (sc.save_file_path ? [{ file: sc.save_file_path, protocols: [] }] : []);
     renderFileTargets();
     setSchedMode(sc.parallel_timer ? 'par' : 'seq', false);

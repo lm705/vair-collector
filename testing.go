@@ -286,9 +286,20 @@ func measureSpeedOne(tr *http.Transport, urlStr string, onProgress func(float64)
 	return round2(float64(total) / secs / bytesPerMB), nil
 }
 
-// checkExitIP determines the real exit IP via the xray transport.
-// Queries an external service and returns the IP string or "".
-func checkExitIP(tr *http.Transport) string {
+// checkExitIP determines the real exit IP through the engine's transport.
+// Queries an external service and returns the IP string or "". A closed cancel
+// (Stop, a new run) ends the request at once: four services at 5 s each held a
+// stopped run for up to 20 s.
+func checkExitIP(tr *http.Transport, cancel <-chan struct{}) string {
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go func() {
+		select {
+		case <-cancel: // nil never fires
+			stop()
+		case <-ctx.Done():
+		}
+	}()
 	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 	// Try several services (one success is enough)
 	urls := []string{
@@ -298,7 +309,14 @@ func checkExitIP(tr *http.Transport) string {
 		"https://checkip.amazonaws.com",
 	}
 	for _, u := range urls {
-		resp, err := client.Get(u)
+		if ctx.Err() != nil {
+			return ""
+		}
+		req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+		if err != nil {
+			continue
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			continue
 		}
@@ -388,7 +406,7 @@ func runPingForEntry(entry *ConfigEntry, cancel <-chan struct{}) {
 		entry.mu.Unlock()
 
 		// Ping succeeded — determine the exit IP (while xray is still running)
-		if exitIP := checkExitIP(tr); exitIP != "" {
+		if exitIP := checkExitIP(tr, cancel); exitIP != "" {
 			entry.mu.Lock()
 			entry.ExitIP = exitIP
 			entry.mu.Unlock()
@@ -423,6 +441,7 @@ func runPingAll() {
 			e.Status = PingPending
 			e.Delay = -1
 			e.PingErr = ""
+			e.ExitIP = "" // the last run's: this one may not find it out
 		}
 		e.mu.Unlock()
 	}

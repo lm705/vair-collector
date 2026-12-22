@@ -70,7 +70,7 @@ func parseAnyTLS(raw string) (*AnyTLSParams, error) {
 	if p.Name == "" {
 		p.Name = fmt.Sprintf("%s:%d", p.Host, p.Port)
 	}
-	q := u.Query()
+	q := parseQuery(u.RawQuery)
 	get := func(k string) string { return strings.TrimSpace(q.Get(k)) }
 	p.SNI = firstNonEmpty(get("sni"), get("peer"))
 	p.ALPN = get("alpn")

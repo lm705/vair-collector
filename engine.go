@@ -57,7 +57,7 @@ func xrayRefusal(n *Node) string {
 		return ""
 	}
 	switch n.Kind {
-	case KindHysteria2, KindTUIC, KindAnyTLS:
+	case KindHysteria2, KindHysteria, KindTUIC, KindAnyTLS:
 		return "xray doesn't carry " + string(n.Kind)
 	case KindSS:
 		p := n.SS
@@ -93,6 +93,15 @@ func xrayRefusal(n *Node) string {
 		}
 	}
 	return ""
+}
+
+// needsSingbox reports whether a protocol is sing-box's alone.
+func needsSingbox(k NodeKind) bool {
+	switch k {
+	case KindHysteria2, KindHysteria, KindTUIC, KindAnyTLS:
+		return true
+	}
+	return false
 }
 
 // skipsCertCheck reports whether a node asks for its server's certificate not
@@ -159,6 +168,9 @@ func nodeUnsupportedReason(n *Node) string {
 		}
 		return "ss plugin not supported"
 	}
+	if n.Hysteria != nil && n.Hysteria.Protocol != "udp" {
+		return hysteriaProtocolUnsupported
+	}
 	if sp := n.stream(); sp != nil && sp.PinnedCertSHA256 != "" && !validCertPins(sp.PinnedCertSHA256) {
 		return "pcs= is not a certificate's SHA-256 (expected 64 hex characters)"
 	}
@@ -176,7 +188,7 @@ func nodeUnsupportedReason(n *Node) string {
 // download-engines.ps1 pins.
 const (
 	testedXrayVersion    = "26.11.9"
-	testedSingboxVersion = "1.14.5"
+	testedSingboxVersion = "1.14.10"
 )
 
 var (
@@ -302,7 +314,7 @@ func withEngine(n *Node, ttl time.Duration, fn func(tr *http.Transport) error) e
 	if engine == engineSingbox {
 		bin = currentSingboxBin()
 		if bin == "" {
-			if why != "" && n.Kind != KindHysteria2 && n.Kind != KindTUIC && n.Kind != KindAnyTLS {
+			if why != "" && !needsSingbox(n.Kind) {
 				return fmt.Errorf("needs sing-box (%s) — set its location in Auto Run → Engines", why)
 			}
 			return fmt.Errorf("%s needs sing-box — set its location in Auto Run → Engines", n.Kind)

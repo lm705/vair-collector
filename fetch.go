@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -131,7 +130,7 @@ func extractConfigLines(raw, src string) (lines []string, isB64 bool) {
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if looksLikeNodeURL(line) {
-			lines = append(lines, line)
+			lines = append(lines, splitConfigURLs(line)...)
 		}
 	}
 	return
@@ -204,12 +203,13 @@ func fetchAll() {
 	go func() { wg.Wait(); close(resCh) }()
 
 	enabled := enabledProtocolsSet() // which protocols to load + test
-	// Without sing-box Hysteria2 / TUIC / AnyTLS can't be tested, so don't load
+	// Without sing-box Hysteria / Hysteria2 / TUIC / AnyTLS can't be tested, so don't load
 	// them either — the stored preference still lists them for when it's added.
 	if currentSingboxBin() == "" {
 		delete(enabled, "hysteria2")
 		delete(enabled, "tuic")
 		delete(enabled, "anytls")
+		delete(enabled, "hysteria")
 	}
 	seen := make(map[string]struct{})
 	var allEntries []*ConfigEntry
@@ -301,13 +301,6 @@ func fetchAll() {
 		"entries": snaps,
 		"elapsed": time.Since(app.startedAt).Milliseconds(),
 	}})
-}
-
-func urlDecode(s string) string {
-	if d, err := url.QueryUnescape(s); err == nil {
-		return d
-	}
-	return s
 }
 
 func truncate(s string, n int) string {

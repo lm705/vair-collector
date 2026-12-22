@@ -46,6 +46,9 @@ type AppSettings struct {
 	// EnabledProtocols lists which node protocols to load + test. An empty/unset
 	// list means all supported protocols are enabled (the default).
 	EnabledProtocols []string `json:"enabled_protocols,omitempty"`
+	// KnownProtocols is what there was to choose from when EnabledProtocols was
+	// saved, so a protocol added later is told from one switched off.
+	KnownProtocols []string `json:"known_protocols,omitempty"`
 	// Engine binary locations, chosen by the user via the native file dialog.
 	// Empty falls back to the CLI argument / auto-detected binary (app.xrayBin,
 	// app.singboxBin).
@@ -66,6 +69,9 @@ type AppSettings struct {
 type PublishTarget struct {
 	File      string   `json:"file"`
 	Protocols []string `json:"protocols,omitempty"`
+	// Title is the name a client gives the subscription: written as the file's
+	// first line, "# profile-title: …". Empty = no such line.
+	Title string `json:"title,omitempty"`
 }
 
 // protoSetOf turns a target's protocol list into a lookup set. A nil result
@@ -108,27 +114,45 @@ func githubTargets() []PublishTarget {
 }
 
 // allProtocols is the full set of supported node protocols, in display order.
-var allProtocols = []string{"vless", "vmess", "trojan", "ss", "hysteria2", "tuic", "anytls"}
+var allProtocols = []string{"vless", "vmess", "trojan", "ss", "hysteria2", "hysteria", "tuic", "anytls"}
 
-// protocolsBeforeAnyTLS is the full list as it was before AnyTLS was added. A
-// saved selection of all of them meant "everything", so AnyTLS joins it on
-// load instead of staying off unnoticed.
+// protocolsBeforeAnyTLS is the full list of the settings files written before
+// KnownProtocols was kept in them.
 var protocolsBeforeAnyTLS = []string{"vless", "vmess", "trojan", "ss", "hysteria2", "tuic"}
 
-func migrateEnabledProtocols(list []string) []string {
-	have := map[string]bool{}
-	for _, p := range list {
-		have[strings.ToLower(strings.TrimSpace(p))] = true
+// adoptNewProtocols switches on the protocols added since the selection was
+// saved, when the selection was "everything there is": it would otherwise
+// leave them off unnoticed. known is what there was to choose from then
+// (KnownProtocols); a protocol the user has seen and switched off stays off.
+func adoptNewProtocols(list, known []string) []string {
+	if len(list) == 0 {
+		return list // empty means all, new ones included
 	}
-	if have["anytls"] {
-		return list
+	has := func(l []string, p string) bool {
+		for _, x := range l {
+			if strings.EqualFold(strings.TrimSpace(x), p) {
+				return true
+			}
+		}
+		return false
 	}
-	for _, p := range protocolsBeforeAnyTLS {
-		if !have[p] {
+	if len(known) == 0 {
+		known = protocolsBeforeAnyTLS
+		if has(list, "anytls") {
+			known = append(append([]string(nil), known...), "anytls")
+		}
+	}
+	for _, p := range known {
+		if !has(list, p) {
 			return list
 		}
 	}
-	return append(list, "anytls")
+	for _, p := range allProtocols {
+		if !has(known, p) && !has(list, p) {
+			list = append(list, p)
+		}
+	}
+	return list
 }
 
 // cleanProtocols lowercases the input and keeps only recognised protocol names.
@@ -194,6 +218,7 @@ func loadSettings() {
 	settingsMu.Lock()
 	defer settingsMu.Unlock()
 	appSettings = defaultSettings()
+	appSettings.KnownProtocols = append([]string(nil), allProtocols...)
 	data, err := os.ReadFile(settingsPath())
 	if err != nil {
 		return
@@ -203,7 +228,8 @@ func loadSettings() {
 		return
 	}
 	appSettings = loaded
-	appSettings.EnabledProtocols = migrateEnabledProtocols(appSettings.EnabledProtocols)
+	appSettings.EnabledProtocols = adoptNewProtocols(appSettings.EnabledProtocols, appSettings.KnownProtocols)
+	appSettings.KnownProtocols = append([]string(nil), allProtocols...)
 	if len(appSettings.Sources) == 0 {
 		appSettings.Sources = defaultSources()
 	}
