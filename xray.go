@@ -16,12 +16,14 @@ package main
 //     explicit "mkcp-legacy" udp mask (innermost first: the cipher, then the
 //     header disguise). kcpSettings.header/seed are silently ignored now, so
 //     writing them would produce a config that starts and never connects.
-//   - freedom's "domainStrategy" moved to sockopt.
+//   - The server's address, port and account stand in "settings" themselves;
+//     the lists they were in are refused since 26.12.
 //   - New link parameters carried through: VLESS Encryption (encryption=),
 //     ECH (ech= → echConfigList), REALITY ML-DSA-65 (pqv= → mldsa65Verify),
 //     xhttp mode/extra, gRPC mode/authority, and a full finalmask (fm=).
 
 import (
+	"fmt"
 	"strings"
 )
 
@@ -170,36 +172,27 @@ func xrayStreamSettings(sp *StreamParams) map[string]interface{} {
 	return stream
 }
 
+// The server is written straight into "settings": xray 26.12.22 refuses the older
+// lists of servers ("vnext", "servers").
+
 func xrayOutboundVless(p *VlessParams) map[string]interface{} {
-	user := map[string]interface{}{"id": p.UUID, "encryption": "none"}
+	settings := map[string]interface{}{"address": p.Host, "port": p.Port, "id": p.UUID, "encryption": "none"}
 	if p.hasVlessEncryption() {
-		user["encryption"] = p.Encryption
+		settings["encryption"] = p.Encryption
 	}
 	if p.Flow != "" {
-		user["flow"] = p.Flow
-	}
-	settings := map[string]interface{}{
-		"vnext": []interface{}{map[string]interface{}{
-			"address": p.Host, "port": p.Port, "users": []interface{}{user},
-		}},
+		settings["flow"] = p.Flow
 	}
 	return map[string]interface{}{"tag": "proxy", "protocol": "vless", "settings": settings, "streamSettings": xrayStreamSettings(&p.StreamParams)}
 }
 
 func xrayOutboundTrojan(p *TrojanParams) map[string]interface{} {
-	settings := map[string]interface{}{
-		"servers": []interface{}{map[string]interface{}{"address": p.Host, "port": p.Port, "password": p.Password}},
-	}
+	settings := map[string]interface{}{"address": p.Host, "port": p.Port, "password": p.Password}
 	return map[string]interface{}{"tag": "proxy", "protocol": "trojan", "settings": settings, "streamSettings": xrayStreamSettings(&p.StreamParams)}
 }
 
 func xrayOutboundVmess(p *VmessParams) map[string]interface{} {
-	user := map[string]interface{}{"id": p.UUID, "alterId": p.AlterID, "security": p.Scy}
-	settings := map[string]interface{}{
-		"vnext": []interface{}{map[string]interface{}{
-			"address": p.Host, "port": p.Port, "users": []interface{}{user},
-		}},
-	}
+	settings := map[string]interface{}{"address": p.Host, "port": p.Port, "id": p.UUID, "security": p.Scy}
 	// VMess has no REALITY: whatever its link says, the stream is TLS or nothing.
 	sp := p.StreamParams
 	sp.PublicKey, sp.ShortID, sp.SpiderX, sp.Mldsa65Verify = "", "", "", ""
@@ -220,14 +213,81 @@ var xraySSMethods = map[string]bool{
 }
 
 func xrayOutboundShadowsocks(p *SSParams) map[string]interface{} {
-	settings := map[string]interface{}{
-		"servers": []interface{}{map[string]interface{}{
-			"address": p.Host, "port": p.Port, "method": p.Method, "password": p.Password, "uot": true,
-		}},
-	}
+	settings := map[string]interface{}{"address": p.Host, "port": p.Port, "method": p.Method, "password": p.Password}
 	return map[string]interface{}{
 		"tag": "proxy", "protocol": "shadowsocks", "settings": settings,
 		"streamSettings": map[string]interface{}{"network": "tcp", "security": "none"},
+	}
+}
+
+// hysteriaHopSeconds is how long a port is kept when hopping: Hysteria's own
+// default.
+const hysteriaHopSeconds = "30"
+
+// xrayOutboundHysteria2 is Hysteria2 for a link that pins the server's
+// certificate (pinSHA256=): xray checks the pin, and sing-box has nothing of
+// the kind. Every other Hysteria2 link runs on sing-box.
+func xrayOutboundHysteria2(p *Hysteria2Params) map[string]interface{} {
+	if p == nil || p.PinSHA256 == "" {
+		return nil
+	}
+	alpn := splitALPN(p.ALPN)
+	if len(alpn) == 0 {
+		alpn = []string{"h3"}
+	}
+	tls := map[string]interface{}{
+		"serverName": firstNonEmpty(p.SNI, p.Host), "alpn": alpn, "pinnedPeerCertSha256": p.PinSHA256,
+	}
+	if p.ECH != "" {
+		tls["echConfigList"] = p.ECH
+	}
+	stream := map[string]interface{}{
+		"network":          "hysteria",
+		"hysteriaSettings": map[string]interface{}{"version": 2, "auth": p.Password},
+		"security":         "tls",
+		"tlsSettings":      tls,
+	}
+	// Obfuscation and port hopping are masks over the packets in xray, applied
+	// from the last to the first: hopping goes after the obfuscation.
+	var masks []interface{}
+	if p.ObfsType != "" {
+		typ, set := p.ObfsType, map[string]interface{}{"password": p.ObfsPassword}
+		if typ == "gecko" {
+			// Salamander with the long packets split; the sizes are Hysteria's own.
+			typ, set["packetSize"] = "salamander", "512-1200"
+		}
+		masks = append(masks, map[string]interface{}{"type": typ, "settings": set})
+	}
+	if hops := portRanges(p.Ports); len(hops) > 0 {
+		ports := make([]string, 0, len(hops))
+		for _, r := range hops {
+			ports = append(ports, fmt.Sprintf("%d-%d", r[0], r[1]))
+		}
+		masks = append(masks, map[string]interface{}{"type": "udphop", "settings": map[string]interface{}{
+			"mode": "intervalremote", "interval": hysteriaHopSeconds, "remotePorts": strings.Join(ports, ","),
+		}})
+	}
+	finalmask := map[string]interface{}{}
+	if len(masks) > 0 {
+		finalmask["udp"] = masks
+	}
+	quic := map[string]interface{}{}
+	if p.UpMbps > 0 {
+		quic["brutalUp"] = fmt.Sprintf("%d mbps", p.UpMbps)
+	}
+	if p.DownMbps > 0 {
+		quic["brutalDown"] = fmt.Sprintf("%d mbps", p.DownMbps)
+	}
+	if len(quic) > 0 {
+		finalmask["quicParams"] = quic
+	}
+	if len(finalmask) > 0 {
+		stream["finalmask"] = finalmask
+	}
+	return map[string]interface{}{
+		"tag": "proxy", "protocol": "hysteria",
+		"settings":       map[string]interface{}{"version": 2, "address": p.Host, "port": p.Port},
+		"streamSettings": stream,
 	}
 }
 
@@ -244,12 +304,14 @@ func xrayOutboundForNode(n *Node) map[string]interface{} {
 		return xrayOutboundVmess(n.Vmess)
 	case KindSS:
 		return xrayOutboundShadowsocks(n.SS)
+	case KindHysteria2:
+		return xrayOutboundHysteria2(n.Hysteria2)
 	}
 	return nil
 }
 
 // buildXrayTestConfig builds a probe config: one HTTP inbound on httpPort and
-// the node's proxy outbound (+ direct/block). Returns nil for protocols xray
+// the node's proxy outbound. Returns nil for protocols xray
 // doesn't carry (the caller routes those to sing-box).
 func buildXrayTestConfig(n *Node, httpPort int) map[string]interface{} {
 	ob := xrayOutboundForNode(n)
@@ -269,11 +331,6 @@ func buildXrayTestConfig(n *Node, httpPort int) map[string]interface{} {
 				"sniffing": map[string]interface{}{"enabled": false},
 			},
 		},
-		"outbounds": []interface{}{
-			ob,
-			map[string]interface{}{"tag": "direct", "protocol": "freedom",
-				"streamSettings": map[string]interface{}{"sockopt": map[string]interface{}{"domainStrategy": "UseIPv4"}}},
-			map[string]interface{}{"tag": "block", "protocol": "blackhole", "settings": map[string]interface{}{}},
-		},
+		"outbounds": []interface{}{ob}, // no rules: everything goes there
 	}
 }

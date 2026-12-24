@@ -844,7 +844,8 @@ type Hysteria2Params struct {
 	Insecure     bool
 	ObfsType     string
 	ObfsPassword string
-	PinSHA256    string // certificate pin — parsed for identity; sing-box 1.14 can't pin a whole certificate
+	PinSHA256    string // certificate pin, 64 hex characters: such a link runs on xray
+	ECH          string // ech=: an echConfigList in base64
 	Ports        string // port hopping (mport=, ports= or the address itself): "20000-30000,443"
 	UpMbps       int    // the line's speed (up=, down=): Brutal at this rate instead of BBR; 0 = not given
 	DownMbps     int
@@ -897,7 +898,8 @@ func parseHysteria2(raw string) (*Hysteria2Params, error) {
 	p.Insecure = truthy(get("insecure")) || truthy(get("allowInsecure"))
 	p.ObfsType = strings.ToLower(get("obfs"))
 	p.ObfsPassword = firstNonEmpty(q.Get("obfs-password"), q.Get("obfsParam"))
-	p.PinSHA256 = get("pinSHA256")
+	p.PinSHA256 = normPin(get("pinSHA256"))
+	p.ECH = strings.ReplaceAll(get("ech"), " ", "+")
 	p.UpMbps = hysteriaMbps(firstNonEmpty(get("up"), get("upmbps")), 0)
 	p.DownMbps = hysteriaMbps(firstNonEmpty(get("down"), get("downmbps")), 0)
 	p.Ports = firstNonEmpty(get("mport"), get("ports"), hop)

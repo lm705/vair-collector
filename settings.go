@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,37 +197,62 @@ func defaultSettings() AppSettings {
 	}
 }
 
-// settingsDir returns the per-user storage directory %LOCALAPPDATA%\vair-collector
-// (falling back to %APPDATA% or the working directory). Mirrors Vair's layout.
+// settingsDir returns the per-user storage directory: vair-collector in
+// %LOCALAPPDATA% on Windows (mirrors Vair's layout), in the user's configuration
+// folder elsewhere. A settings file in the working directory, where the
+// collector kept it off Windows, stays in use.
 func settingsDir() string {
 	if d := os.Getenv("LOCALAPPDATA"); d != "" {
 		return filepath.Join(d, "vair-collector")
 	}
-	if d := os.Getenv("APPDATA"); d != "" {
+	if _, err := os.Stat(settingsFile); err == nil {
+		return "."
+	}
+	if d, err := os.UserConfigDir(); err == nil {
 		return filepath.Join(d, "vair-collector")
 	}
 	return "."
 }
 
+const settingsFile = "vair-collector-settings.json"
+
 // settingsPath returns the on-disk settings file inside settingsDir().
 func settingsPath() string {
-	return filepath.Join(settingsDir(), "vair-collector-settings.json")
+	return filepath.Join(settingsDir(), settingsFile)
 }
 
-// loadSettings reads settings from disk; a missing or invalid file falls back
-// to the built-in defaults. Numeric zero values are tolerated — the current*
-// accessors substitute defaults/clamps at read time.
+// settingsUnread is why the settings file is there and could not be read at the
+// start. Nothing is written over it then: it holds the sources and the token.
+var settingsUnread error
+
+// loadSettings reads settings from disk; without a file the built-in defaults
+// are used. A damaged file is kept under another name and the defaults are used.
+// Numeric zero values are tolerated — the current* accessors substitute
+// defaults/clamps at read time.
 func loadSettings() {
 	settingsMu.Lock()
 	defer settingsMu.Unlock()
 	appSettings = defaultSettings()
 	appSettings.KnownProtocols = append([]string(nil), allProtocols...)
-	data, err := os.ReadFile(settingsPath())
+	settingsUnread = nil
+	path := settingsPath()
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
 	if err != nil {
+		settingsUnread = err
+		fmt.Fprintf(os.Stderr, "⚠  the settings could not be read, and nothing will be written over them: %v\n", err)
 		return
 	}
 	var loaded AppSettings
 	if err := json.Unmarshal(data, &loaded); err != nil {
+		aside := strings.TrimSuffix(path, ".json") + "-damaged-" + time.Now().Format("20060102-150405") + ".json"
+		if e := os.Rename(path, aside); e != nil {
+			settingsUnread = err
+			aside = path
+		}
+		fmt.Fprintf(os.Stderr, "⚠  the settings file is damaged (%v) — starting with the defaults; the file is kept: %s\n", err, aside)
 		return
 	}
 	appSettings = loaded
@@ -235,19 +263,62 @@ func loadSettings() {
 	}
 }
 
-// saveSettings writes the current settings to disk (pretty-printed),
-// creating the storage directory if needed.
+// settingsFileMu keeps two saves from sharing one temporary file, and an older
+// state from being written after a newer one.
+var settingsFileMu sync.Mutex
+
+// saveSettings writes the current settings to disk (pretty-printed), creating
+// the storage directory if needed.
 func saveSettings() error {
+	settingsFileMu.Lock()
+	defer settingsFileMu.Unlock()
 	settingsMu.RLock()
+	unread := settingsUnread
 	data, err := json.MarshalIndent(appSettings, "", "  ")
 	settingsMu.RUnlock()
+	if unread != nil {
+		return fmt.Errorf("the settings file could not be read at the start (%w)", unread)
+	}
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(settingsDir(), 0755); err != nil {
+	if err := os.MkdirAll(settingsDir(), 0700); err != nil {
 		return err
 	}
-	return os.WriteFile(settingsPath(), data, 0644)
+	return replaceFile(settingsPath(), data, 0600)
+}
+
+// keepSettings is saveSettings for a change nobody waits for an answer about.
+func keepSettings() {
+	if err := saveSettings(); err != nil {
+		fmt.Fprintf(os.Stderr, "⚠  the settings were not saved: %v\n", err)
+	}
+}
+
+// replaceFile puts a file in place whole: written next to it, then renamed, so
+// that a full disk or a program that ends meanwhile leaves the old one.
+func replaceFile(path string, data []byte, perm fs.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if e := tmp.Close(); err == nil {
+		err = e
+	}
+	if err == nil {
+		err = os.Chmod(tmp.Name(), perm)
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
 }
 
 // ─────────────────────────────── accessors ───────────────────────────────────
@@ -493,7 +564,7 @@ func setEnginePath(kind, path string) {
 		appSettings.SingboxPath = path
 	}
 	settingsMu.Unlock()
-	saveSettings()
+	keepSettings()
 }
 
 // setGeoPath persists the path to a MaxMind database of the given kind
@@ -508,7 +579,7 @@ func setGeoPath(kind, path string) {
 		appSettings.GeoASNPath = path
 	}
 	settingsMu.Unlock()
-	saveSettings()
+	keepSettings()
 }
 
 // getSources returns a copy of the active source list.

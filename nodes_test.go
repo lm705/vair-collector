@@ -9,6 +9,7 @@ package main
 //	go test -run EndToEnd -v the local-server probes only
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -36,12 +37,12 @@ import (
 
 const testUUID = "b831381d-6324-4d53-ad4f-8cda48b30811"
 
-// testEngines points the collector at the engines in the source folder and
-// returns their paths ("" for a missing one).
+// testEngines points the collector at the engines in the source folder, or in
+// the one COLLECTOR_ENGINES names, and returns their paths ("" for a missing one).
 func testEngines(t *testing.T) (xray, singbox string) {
 	t.Helper()
 	abs := func(name string) string {
-		p, err := filepath.Abs(name)
+		p, err := filepath.Abs(filepath.Join(os.Getenv("COLLECTOR_ENGINES"), name))
 		if err != nil {
 			return ""
 		}
@@ -301,11 +302,7 @@ func TestVersionOlder(t *testing.T) {
 // returns its complaint ("" when the config is accepted).
 func engineCheck(t *testing.T, engine, bin string, cfg map[string]interface{}) string {
 	t.Helper()
-	path, err := writeTempJSON(cfg, "check-*.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.Remove(path)
+	path := writeTempJSON(t, cfg)
 	var cmd *exec.Cmd
 	if engine == engineSingbox {
 		cmd = exec.Command(bin, "check", "--disable-color", "-c", path)
@@ -385,6 +382,7 @@ func testLinks(t *testing.T, xray string) []string {
 		"ss://" + ss("aes-256-gcm") + "@1.2.3.4:8388/?plugin=v2ray-plugin%3Btls%3Bhost%3Da.com#ss-v2ray-plugin",
 		"hysteria2://pw@1.2.3.4:443?sni=a.com&insecure=1&obfs=salamander&obfs-password=o#hy2",
 		"hy2://pw@example.com:443#hy2-domain",
+		"hy2://pw@1.2.3.4:443,20000-30000/?sni=a.com&obfs=salamander&obfs-password=o&up=20&down=100&pinSHA256=" + strings.Repeat("e3", 32) + "#hy2-pinned",
 		"hy2://pw@1.2.3.4:443,20000-30000/?sni=a.com&up=20&down=100%20Mbps#hy2-hopping",
 		"hysteria://1.2.3.4:443?auth=a&peer=a.com&upmbps=30&downmbps=200&obfs=xplus&obfsParam=ob&mport=20000-30000#hy1",
 		"ss://" + ss("aes-256-gcm") + "@1.2.3.4:443/?plugin=shadow-tls%3Bhost%3Da.com%3Bpassword%3Dp%3Bversion%3D3#ss-shadowtls",
@@ -452,13 +450,23 @@ func selfSigned(t *testing.T, dir, name string) (certFile, keyFile, sha string) 
 	return certFile, keyFile, hex.EncodeToString(sum[:])
 }
 
-func startServer(t *testing.T, bin string, args []string, cfg map[string]interface{}, ports ...int) {
+// writeTempJSON puts a config into a file that goes away with the test.
+func writeTempJSON(t *testing.T, cfg map[string]interface{}) string {
 	t.Helper()
-	path, err := writeTempJSON(cfg, "server-*.json")
+	data, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Remove(path) })
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func startServer(t *testing.T, bin string, args []string, cfg map[string]interface{}, ports ...int) {
+	t.Helper()
+	path := writeTempJSON(t, cfg)
 	out := &limitedWriter{max: 16384}
 	cmd := exec.Command(bin, append(args, path)...)
 	cmd.Stdout, cmd.Stderr = out, out
@@ -468,7 +476,7 @@ func startServer(t *testing.T, bin string, args []string, cfg map[string]interfa
 	}
 	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
 	for _, p := range ports {
-		if !waitForPort(p, time.Now().Add(10*time.Second)) {
+		if !waitForPort(context.Background(), p, 10*time.Second) {
 			t.Fatalf("%s server didn't open port %d:\n%s", filepath.Base(bin), p, out.String())
 		}
 	}
@@ -560,7 +568,7 @@ func TestEndToEnd(t *testing.T) {
 				"transport": map[string]interface{}{"type": "http", "path": "/h2"}},
 			map[string]interface{}{"type": "hysteria2", "listen": "127.0.0.1", "listen_port": pHy,
 				"users": []interface{}{map[string]interface{}{"password": "hy"}},
-				"obfs":  map[string]interface{}{"type": "salamander", "password": "ob"},
+				"obfs":  map[string]interface{}{"type": "salamander", "password": "obfs"},
 				"tls":   map[string]interface{}{"enabled": true, "alpn": []string{"h3"}, "certificate_path": certFile, "key_path": keyFile}},
 			map[string]interface{}{"type": "shadowsocks", "listen": "127.0.0.1", "listen_port": pSS,
 				"method": "2022-blake3-aes-128-gcm", "password": "AAAAAAAAAAAAAAAAAAAAAA=="},
@@ -594,11 +602,12 @@ func TestEndToEnd(t *testing.T) {
 		{"vless mKCP legacy masks on xray", "vless://" + u + "@127.0.0.1:" + itoa(pKCP) + "?type=kcp&headerType=wechat-video&seed=s33d", engineXray},
 		{"vless xhttp packet-up on xray", "vless://" + u + "@127.0.0.1:" + itoa(pXH) + "?type=xhttp&path=%2Fxh&mode=packet-up", engineXray},
 		{"vless h2 on sing-box", "vless://" + u + "@127.0.0.1:" + itoa(pH2) + "?type=http&security=tls&sni=test.local&path=%2Fh2&allowInsecure=1", engineSingbox},
-		{"hysteria2 salamander on sing-box", "hy2://hy@127.0.0.1:" + itoa(pHy) + "?sni=test.local&insecure=1&obfs=salamander&obfs-password=ob", engineSingbox},
+		{"hysteria2 salamander on sing-box", "hy2://hy@127.0.0.1:" + itoa(pHy) + "?sni=test.local&insecure=1&obfs=salamander&obfs-password=obfs", engineSingbox},
 		{"ss2022 on xray", "ss://" + base64.RawURLEncoding.EncodeToString([]byte("2022-blake3-aes-128-gcm:AAAAAAAAAAAAAAAAAAAAAA==")) + "@127.0.0.1:" + itoa(pSS), engineXray},
 		{"anytls on sing-box", "anytls://any-pass@127.0.0.1:" + itoa(pAny) + "/?sni=test.local&insecure=1", engineSingbox},
 		{"hysteria v1 on sing-box", "hysteria://127.0.0.1:" + itoa(pHy1) + "?auth=s3cret&peer=test.local&insecure=1&upmbps=50&downmbps=50&obfs=xplus&obfsParam=ob", engineSingbox},
-		{"hysteria2 with a speed and hopping", "hy2://hy@127.0.0.1:" + itoa(pHy) + "?sni=test.local&insecure=1&obfs=salamander&obfs-password=ob&up=50&down=50&mport=" + itoa(pHy), engineSingbox},
+		{"hysteria2 pinned on xray", "hy2://hy@127.0.0.1:" + itoa(pHy) + "?sni=test.local&obfs=salamander&obfs-password=obfs&pinSHA256=" + certSHA, engineXray},
+		{"hysteria2 with a speed and hopping", "hy2://hy@127.0.0.1:" + itoa(pHy) + "?sni=test.local&insecure=1&obfs=salamander&obfs-password=obfs&up=50&down=50&mport=" + itoa(pHy), engineSingbox},
 		{"vless quic on sing-box", "vless://" + u + "@127.0.0.1:" + itoa(pQUIC) + "?type=quic&security=tls&sni=test.local&allowInsecure=1", engineSingbox},
 	}
 	if enc != "" {
@@ -615,9 +624,9 @@ func TestEndToEnd(t *testing.T) {
 			t.Fatal("sing-box can't carry the link")
 		}
 		delay := int64(-1)
-		err := runEngine(engineSingbox, singbox, []string{"run", "--disable-color", "-c"}, cfg, port, singboxStartupTimeout, pingTestBudget(),
-			func(tr *http.Transport) error {
-				d, e := measurePing(tr, nil)
+		err := runEngine(context.Background(), engineSingbox, singbox, cfg, port, pingTestBudget(),
+			func(ctx context.Context, tr *http.Transport) error {
+				d, e := measurePing(ctx, tr)
 				delay = d
 				return e
 			})
@@ -632,9 +641,9 @@ func TestEndToEnd(t *testing.T) {
 			// The test site's certificate is its own; a real camouflage site's
 			// is not, and is checked.
 			cfg["outbounds"].([]interface{})[2].(map[string]interface{})["tls"].(map[string]interface{})["insecure"] = true
-			err := runEngine(engineSingbox, singbox, []string{"run", "--disable-color", "-c"}, cfg, port, singboxStartupTimeout, pingTestBudget(),
-				func(tr *http.Transport) error {
-					_, e := measurePing(tr, nil)
+			err := runEngine(context.Background(), engineSingbox, singbox, cfg, port, pingTestBudget(),
+				func(ctx context.Context, tr *http.Transport) error {
+					_, e := measurePing(ctx, tr)
 					return e
 				})
 			if (err == nil) != works {
@@ -648,13 +657,14 @@ func TestEndToEnd(t *testing.T) {
 	dead := freePort(t)
 	for _, c := range []struct{ name, raw string }{
 		{"anytls wrong password", "anytls://wrong@127.0.0.1:" + itoa(pAny) + "/?sni=test.local&insecure=1"},
+		{"hysteria2, another certificate pinned", "hy2://hy@127.0.0.1:" + itoa(pHy) + "?sni=test.local&obfs=salamander&obfs-password=obfs&pinSHA256=" + strings.Repeat("ab", 32)},
 		{"dead server via xray", "vless://" + u + "@127.0.0.1:" + itoa(dead) + "?type=tcp"},
 		{"dead server via sing-box", "anytls://x@127.0.0.1:" + itoa(dead) + "/?insecure=1"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var delay int64 = -1
-			err := withEngine(mustParse(t, c.raw), pingTestBudget(), func(tr *http.Transport) error {
-				d, e := measurePing(tr, nil)
+			err := withEngine(context.Background(), mustParse(t, c.raw), pingTestBudget(), func(ctx context.Context, tr *http.Transport) error {
+				d, e := measurePing(ctx, tr)
 				delay = d
 				return e
 			})
@@ -671,8 +681,8 @@ func TestEndToEnd(t *testing.T) {
 				t.Fatalf("engine %s, want %s", got, c.engine)
 			}
 			var delay int64
-			err := withEngine(n, pingTestBudget(), func(tr *http.Transport) error {
-				d, e := measurePing(tr, nil)
+			err := withEngine(context.Background(), n, pingTestBudget(), func(ctx context.Context, tr *http.Transport) error {
+				d, e := measurePing(ctx, tr)
 				delay = d
 				return e
 			})

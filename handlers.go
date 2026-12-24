@@ -12,7 +12,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 )
 
@@ -24,45 +23,28 @@ func handleSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", 500)
-		return
-	}
-	send := func(ev SSEEvent) {
-		d, _ := json.Marshal(ev)
-		fmt.Fprintf(w, "data: %s\n\n", d)
-		flusher.Flush()
-	}
-
-	ch := make(chan SSEEvent, 256)
-	app.addClient(ch)
-	defer app.removeClient(ch)
-
-	app.mu.RLock()
-	srcs := make([]*SourceEntry, len(app.sources))
-	copy(srcs, app.sources)
-	ents := make([]*ConfigEntry, len(app.entries))
-	copy(ents, app.entries)
-	app.mu.RUnlock()
-
-	if len(srcs) > 0 {
-		send(SSEEvent{Type: "sources_init", Payload: srcs})
-	}
-	if len(ents) > 0 {
-		snaps := make([]ConfigEntry, len(ents))
-		for i, e := range ents {
-			snaps[i] = e.snap()
+	out := http.NewResponseController(w)
+	send := func(ev SSEEvent) bool {
+		d, err := json.Marshal(ev)
+		if err != nil {
+			return true
 		}
-		send(SSEEvent{Type: "fetch_done", Payload: map[string]interface{}{
-			"total":   len(ents),
-			"entries": snaps,
-		}})
+		// A page that takes nothing for this long is asleep: it connects again
+		// when it wakes up, and is sent everything anew.
+		out.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", d); err != nil {
+			return false
+		}
+		return out.Flush() == nil
 	}
+
+	// Asked for before the state is read: what changes meanwhile comes after it.
+	queue := app.events.open()
+	defer app.events.close(queue)
+
 	send(SSEEvent{Type: "server_info", Payload: map[string]interface{}{
-		"xray":              app.xrayBin,
+		"xray":              currentXrayBin(),
 		"ping_url":          currentPingURL(),
 		"speed_url":         currentSpeedURL(),
 		"ping_rounds":       pingRounds,
@@ -70,162 +52,100 @@ func handleSSE(w http.ResponseWriter, r *http.Request) {
 		"speed_concurrency": currentSpeedConcurrency(),
 		"sources":           len(getSources()),
 	}})
-
-	// Send schedule logs to a new client (on reconnect)
+	ents, srcs := app.results()
+	if len(srcs) > 0 {
+		send(SSEEvent{Type: "sources_init", Payload: srcs})
+	}
+	if len(ents) > 0 {
+		send(SSEEvent{Type: "fetch_done", Payload: map[string]interface{}{
+			"total":   len(ents),
+			"entries": snaps(ents),
+		}})
+	}
+	// The runs so far (none of them, too: a page may be left from before a
+	// restart of the collector).
 	app.schedMu.Lock()
-	if len(app.schedLogs) > 0 {
-		logs := make([]SchedRunLog, len(app.schedLogs))
-		copy(logs, app.schedLogs)
-		app.schedMu.Unlock()
-		send(SSEEvent{Type: "sched_logs_init", Payload: logs})
-	} else {
-		app.schedMu.Unlock()
-	}
-	if atomic.LoadInt32(&app.schedRunning) == 1 {
-		send(SSEEvent{Type: "sched_running", Payload: true})
-	}
-	if metas := snapshotMetas(); len(metas) > 0 {
-		send(SSEEvent{Type: "snapshots", Payload: metas})
+	logs := append([]SchedRunLog{}, app.schedLogs...)
+	app.schedMu.Unlock()
+	send(SSEEvent{Type: "sched_logs_init", Payload: logs})
+	send(SSEEvent{Type: "snapshots", Payload: snapshotMetas()})
+	for _, ev := range app.events.goingOn() {
+		send(ev)
 	}
 
-	ctx := r.Context()
 	for {
 		select {
-		case ev := <-ch:
-			send(ev)
-		case <-ctx.Done():
+		case <-queue.ready:
+			for _, ev := range queue.take() {
+				if !send(ev) {
+					return
+				}
+			}
+		case <-r.Context().Done():
 			return
 		}
 	}
 }
 
 func handleFetch(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	// Re-fetching wipes app.entries and rebuilds it; doing that while a ping /
-	// speed / auto-run is iterating the entries breaks the running test. Refuse
-	// and let the caller know — the scheduler does its own fetch in-loop.
-	if atomic.LoadInt32(&app.fetchRunning) == 1 ||
-		atomic.LoadInt32(&app.pingRunning) == 1 ||
-		atomic.LoadInt32(&app.speedRunning) == 1 ||
-		atomic.LoadInt32(&app.schedRunning) == 1 {
-		http.Error(w, "a test or auto-run is in progress", 409)
+	startJob(w, "the fetch", fetchAll)
+}
+
+// startTest is startJob for what needs a list.
+func startTest(w http.ResponseWriter, name string, run func(context.Context)) {
+	if ents, _ := app.results(); len(ents) == 0 {
+		http.Error(w, "no configs loaded", 400)
 		return
 	}
-	go fetchAll()
-	w.WriteHeader(200)
-	w.Write([]byte("ok"))
+	startJob(w, name, run)
 }
 
 func handlePingAll(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if atomic.LoadInt32(&app.pingRunning) == 1 {
-		http.Error(w, "already running", 409)
-		return
-	}
-	app.mu.RLock()
-	empty := len(app.entries) == 0
-	app.mu.RUnlock()
-	if empty {
-		http.Error(w, "no configs loaded", 400)
-		return
-	}
-	go runPingAll()
-	w.WriteHeader(200)
-	w.Write([]byte("ok"))
+	startTest(w, "the ping test", runPingAll)
 }
 
 func handleSpeedAll(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if atomic.LoadInt32(&app.speedRunning) == 1 {
-		http.Error(w, "already running", 409)
-		return
-	}
-	if atomic.LoadInt32(&app.pingRunning) == 1 {
-		http.Error(w, "ping still running", 409)
-		return
-	}
-	app.mu.RLock()
-	empty := len(app.entries) == 0
-	app.mu.RUnlock()
-	if empty {
-		http.Error(w, "no configs loaded", 400)
-		return
-	}
-	go runSpeedAll()
-	w.WriteHeader(200)
-	w.Write([]byte("ok"))
+	startTest(w, "the speed test", runSpeedAll)
 }
 
-func handlePingStop(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	atomic.StoreInt32(&app.pingStop, 1)
-	app.signalPingStop() // abort tests that are running right now
-	w.WriteHeader(200)
-	w.Write([]byte("stop requested"))
-}
-
-func handleSpeedStop(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	atomic.StoreInt32(&app.speedStop, 1)
-	app.signalSpeedStop()
-	w.WriteHeader(200)
+// handleTestStop ends the test that runs now; one of Auto Run's ends that run,
+// and Auto Run goes on to the next.
+func handleTestStop(w http.ResponseWriter, r *http.Request) {
+	running.cancel()
 	w.Write([]byte("stop requested"))
 }
 
 func handleScheduleStart(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if atomic.LoadInt32(&app.schedRunning) == 1 {
-		http.Error(w, "already running", 409)
+	var cfg SchedConfig
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		http.Error(w, "bad json", 400)
 		return
 	}
-	var cfg SchedConfig
-	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil || cfg.IntervalMin <= 0 {
+	if cfg.IntervalMin <= 0 {
 		cfg.IntervalMin = 120
 	}
-	if cfg.DelayMin < 0 {
-		cfg.DelayMin = 0
+	cfg.DelayMin = max(cfg.DelayMin, 0)
+	ctx, release, busy := autoRun.take(context.Background(), "Auto Run")
+	if busy != "" {
+		http.Error(w, busy+" is running", http.StatusConflict)
+		return
 	}
 	// Persist the schedule config so it survives a page reload.
 	settingsMu.Lock()
 	appSettings.Schedule = cfg
 	settingsMu.Unlock()
-	saveSettings()
-	go runScheduleLoop(cfg)
-	w.WriteHeader(200)
+	keepSettings()
+	go func() {
+		runAutoRun(ctx, cfg)
+		release() // before the page is told: it may start again at once
+		app.broadcast(SSEEvent{Type: "sched_stopped"})
+	}()
 	w.Write([]byte("ok"))
 }
 
 func handleScheduleStop(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	atomic.StoreInt32(&app.schedStop, 1)
-	// Also abort whatever ping/speed the scheduled run is executing right now —
-	// raise the per-stage flags AND signal in-flight tests to cancel, exactly like
-	// the Stage 1 / Stage 2 stop buttons do. Without this the current (possibly
-	// huge) test runs to completion before the loop notices the stop.
-	atomic.StoreInt32(&app.pingStop, 1)
-	atomic.StoreInt32(&app.speedStop, 1)
-	app.signalPingStop()
-	app.signalSpeedStop()
-	w.WriteHeader(200)
+	autoRun.cancel() // and with it the run that goes on, if one does
 	w.Write([]byte("ok"))
-}
-
-func handleScheduleLogs(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Content-Type", "application/json")
-	app.schedMu.Lock()
-	logs := make([]SchedRunLog, len(app.schedLogs))
-	copy(logs, app.schedLogs)
-	app.schedMu.Unlock()
-	json.NewEncoder(w).Encode(logs)
-}
-
-func handleScheduleStatus(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"running": atomic.LoadInt32(&app.schedRunning) == 1,
-	})
 }
 
 func handleExportPing(w http.ResponseWriter, r *http.Request) {
@@ -241,7 +161,6 @@ func handleExportSpeed(w http.ResponseWriter, r *http.Request) {
 
 // writeExport sends the links as a file to save.
 func writeExport(w http.ResponseWriter, name string, list []outConfig) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	io.WriteString(w, linksText(list))
@@ -251,54 +170,69 @@ func writeExport(w http.ResponseWriter, name string, list []outConfig) {
 // API: Settings (testing timings/timeouts/URLs) + Sources
 // ─────────────────────────────────────────────────────────────────────────────
 
-// handleSettings GET returns the effective settings; POST updates
-// timings/timeouts/URLs (but NOT sources — see handleSources) and writes to disk.
-func handleSettings(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if r.Method == http.MethodPost {
-		var in AppSettings
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			http.Error(w, "bad json", 400)
-			return
-		}
-		settingsMu.Lock()
-		appSettings.PingTestURL = strings.TrimSpace(in.PingTestURL)
-		appSettings.SpeedTestURL = strings.TrimSpace(in.SpeedTestURL)
-		appSettings.SpeedTestURLFallback = strings.TrimSpace(in.SpeedTestURLFallback)
-		appSettings.PingTimeoutMs = in.PingTimeoutMs
-		appSettings.WarmupTimeoutMs = in.WarmupTimeoutMs
-		appSettings.SpeedDurationSec = in.SpeedDurationSec
-		appSettings.PingConcurrency = in.PingConcurrency
-		appSettings.SpeedConcurrency = in.SpeedConcurrency
-		appSettings.GithubOwner = strings.TrimSpace(in.GithubOwner)
-		appSettings.GithubRepo = strings.TrimSpace(in.GithubRepo)
-		appSettings.GithubFile = strings.TrimSpace(in.GithubFile)
-		appSettings.GithubPAT = strings.TrimSpace(in.GithubPAT)
-		appSettings.SnapshotKeep = in.SnapshotKeep
-		// Only update the rename flag when present (nil = field omitted), so a
-		// partial save never silently resets the user's choice. The GeoIP database
-		// paths are managed by /api/geodb and left untouched here.
-		if in.RenameEnabled != nil {
-			appSettings.RenameEnabled = in.RenameEnabled
-		}
-		// Protocol selection: keep only recognised protocol names. An empty result
-		// is stored as-is and interpreted as "all enabled" at read time.
-		appSettings.EnabledProtocols = cleanProtocols(in.EnabledProtocols)
-		// GitHub publish targets: keep only entries with a non-empty file.
-		var ghTargets []PublishTarget
-		for _, t := range in.GithubTargets {
-			if strings.TrimSpace(t.File) != "" {
-				ghTargets = append(ghTargets, PublishTarget{File: strings.TrimSpace(t.File), Protocols: cleanProtocols(t.Protocols), Title: strings.TrimSpace(t.Title)})
-			}
-		}
-		appSettings.GithubTargets = ghTargets
-		settingsMu.Unlock()
-		saveSettings()
-		w.Write([]byte("ok"))
+// settingsSaved answers a request that changed the settings: they hold until the
+// program ends in any case, and the page has to say so when that is all.
+func settingsSaved(w http.ResponseWriter) {
+	if err := saveSettings(); err != nil {
+		http.Error(w, "in force until the collector is closed, but not written to disk: "+err.Error(), 500)
 		return
 	}
+	w.Write([]byte("ok"))
+}
 
-	// GET — effective values (with defaults/clamps applied).
+// handleSettingsSave updates the timings, the test addresses and the GitHub
+// destination (the sources have a handler of their own).
+func handleSettingsSave(w http.ResponseWriter, r *http.Request) {
+	// The token is never sent to the page (handleSettings), so an empty one
+	// means "as it was"; taking it away is asked for in so many words.
+	var in struct {
+		AppSettings
+		ForgetPAT bool `json:"github_pat_forget"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		http.Error(w, "bad json", 400)
+		return
+	}
+	settingsMu.Lock()
+	appSettings.PingTestURL = strings.TrimSpace(in.PingTestURL)
+	appSettings.SpeedTestURL = strings.TrimSpace(in.SpeedTestURL)
+	appSettings.SpeedTestURLFallback = strings.TrimSpace(in.SpeedTestURLFallback)
+	appSettings.PingTimeoutMs = in.PingTimeoutMs
+	appSettings.WarmupTimeoutMs = in.WarmupTimeoutMs
+	appSettings.SpeedDurationSec = in.SpeedDurationSec
+	appSettings.PingConcurrency = in.PingConcurrency
+	appSettings.SpeedConcurrency = in.SpeedConcurrency
+	appSettings.GithubOwner = strings.TrimSpace(in.GithubOwner)
+	appSettings.GithubRepo = strings.TrimSpace(in.GithubRepo)
+	appSettings.GithubFile = strings.TrimSpace(in.GithubFile)
+	if pat := strings.TrimSpace(in.GithubPAT); pat != "" || in.ForgetPAT {
+		appSettings.GithubPAT = pat
+	}
+	appSettings.SnapshotKeep = in.SnapshotKeep
+	// Only update the rename flag when present (nil = field omitted), so a
+	// partial save never silently resets the user's choice. The GeoIP database
+	// paths are managed by /api/geodb and left untouched here.
+	if in.RenameEnabled != nil {
+		appSettings.RenameEnabled = in.RenameEnabled
+	}
+	// Protocol selection: keep only recognised protocol names. An empty result
+	// is stored as-is and interpreted as "all enabled" at read time.
+	appSettings.EnabledProtocols = cleanProtocols(in.EnabledProtocols)
+	// GitHub publish targets: keep only entries with a non-empty file.
+	var ghTargets []PublishTarget
+	for _, t := range in.GithubTargets {
+		if strings.TrimSpace(t.File) != "" {
+			ghTargets = append(ghTargets, PublishTarget{File: strings.TrimSpace(t.File), Protocols: cleanProtocols(t.Protocols), Title: strings.TrimSpace(t.Title)})
+		}
+	}
+	appSettings.GithubTargets = ghTargets
+	settingsMu.Unlock()
+	settingsSaved(w)
+}
+
+// handleSettings returns the effective settings (with defaults/clamps applied).
+// Of the GitHub token it says only whether there is one.
+func handleSettings(w http.ResponseWriter, r *http.Request) {
 	settingsMu.RLock()
 	fbRaw := strings.TrimSpace(appSettings.SpeedTestURLFallback)
 	settingsMu.RUnlock()
@@ -329,7 +263,7 @@ func handleSettings(w http.ResponseWriter, r *http.Request) {
 		"github_owner":            currentGithubOwner(),
 		"github_repo":             currentGithubRepo(),
 		"github_file":             currentGithubFile(),
-		"github_pat":              currentGithubPAT(),
+		"github_pat_set":          currentGithubPAT() != "",
 		"schedule":                currentSchedule(),
 		"snapshot_keep":           currentSnapshotKeep(),
 		"rename_enabled":          renameEnabled(),
@@ -394,14 +328,9 @@ func engineFound(bin string) bool {
 }
 
 // handleEngine sets or clears the location of an engine binary. POST ?kind=xray|
-// singbox with the chosen absolute path as the request body stores it (after
-// checking the file exists); POST ?kind=...&action=clear reverts to auto.
+// singbox with the path of a file chosen in the dialog (handlePickFile) as the
+// request body stores it; POST ?kind=...&action=clear reverts to auto.
 func handleEngine(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", 405)
-		return
-	}
 	kind := r.URL.Query().Get("kind")
 	if kind != "xray" && kind != "singbox" {
 		writeEngineStatus(w, false, "unknown engine (expected xray or singbox)")
@@ -420,6 +349,10 @@ func handleEngine(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimSpace(string(body))
 	if path == "" {
 		writeEngineStatus(w, false, "empty path")
+		return
+	}
+	if !wasPicked(path) { // it is about to be run
+		writeEngineStatus(w, false, "choose the file with the button")
 		return
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -479,7 +412,6 @@ func writeEngineStatus(w http.ResponseWriter, ok bool, errMsg string) {
 // handleSnapshotData returns a snapshot's full entries + sources for read-only
 // viewing in a separate browser tab (the page opened at /?snapshot=ID).
 func handleSnapshotData(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	id, err := strconv.Atoi(r.URL.Query().Get("id"))
 	if err != nil {
 		http.Error(w, "bad id", 400)
@@ -490,21 +422,16 @@ func handleSnapshotData(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", 404)
 		return
 	}
-	snaps := make([]ConfigEntry, len(ents))
-	for i, e := range ents {
-		snaps[i] = e.snap()
-	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"sources": srcs,
-		"entries": snaps,
+		"entries": snaps(ents),
 	})
 }
 
 // handleSnapshotRenamePreview is the rename preview for a snapshot's entries
 // (used by the Rename tab of the read-only snapshot view).
 func handleSnapshotRenamePreview(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	id, err := strconv.Atoi(r.URL.Query().Get("id"))
 	if err != nil {
 		http.Error(w, "bad id", 400)
@@ -515,22 +442,13 @@ func handleSnapshotRenamePreview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", 404)
 		return
 	}
-	snaps := make([]ConfigEntry, len(ents))
-	for i, e := range ents {
-		snaps[i] = e.snap()
-	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(renamePreview(snaps, srcs, queryFloat(r, "min_speed")))
+	json.NewEncoder(w).Encode(renamePreview(snaps(ents), srcs, queryFloat(r, "min_speed")))
 }
 
 // handleScheduleSave persists the Auto Run schedule settings (without starting a
 // run) so they survive a page reload.
 func handleScheduleSave(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", 405)
-		return
-	}
 	var cfg SchedConfig
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
 		http.Error(w, "bad json", 400)
@@ -539,19 +457,13 @@ func handleScheduleSave(w http.ResponseWriter, r *http.Request) {
 	settingsMu.Lock()
 	appSettings.Schedule = cfg
 	settingsMu.Unlock()
-	saveSettings()
-	w.Write([]byte("ok"))
+	settingsSaved(w)
 }
 
 // handleSources POST replaces the source list and writes it to disk.
 // No re-fetch here: the frontend calls /api/fetch ("Apply & Reload")
 // explicitly, so add/remove edits don't trigger a re-fetch on every action.
 func handleSources(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", 405)
-		return
-	}
 	var in struct {
 		Sources []SourceDef `json:"sources"`
 	}
@@ -570,14 +482,12 @@ func handleSources(w http.ResponseWriter, r *http.Request) {
 	settingsMu.Lock()
 	appSettings.Sources = clean
 	settingsMu.Unlock()
-	saveSettings()
-	w.Write([]byte("ok"))
+	settingsSaved(w)
 }
 
 // handleExport returns the full settings document (the on-disk JSON) so the user
 // can back it up or move it to another machine.
 func handleExport(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 	settingsMu.RLock()
 	data, err := json.MarshalIndent(appSettings, "", "  ")
@@ -589,39 +499,45 @@ func handleExport(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
-// handleImport replaces all settings with an uploaded settings document and
+// handleImport replaces the settings with an uploaded settings document and
 // writes it to disk. The frontend reloads afterwards to re-render from the new
 // state; sources take effect on the next Reload.
+//
+// What names a file of this computer stays as it was: the engines — a document
+// from somebody else must not choose a program to run — the databases, and the
+// port.
 func handleImport(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", 405)
+	var in AppSettings
+	var fields map[string]json.RawMessage
+	data, err := io.ReadAll(r.Body)
+	if err == nil {
+		err = json.Unmarshal(data, &fields)
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &in)
+	}
+	if err != nil {
+		http.Error(w, "bad json: "+err.Error(), 400)
 		return
 	}
-	var in AppSettings
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, "bad json: "+err.Error(), 400)
+	if _, ok := fields["sources"]; !ok {
+		http.Error(w, "this is not a settings file of the collector", 400)
 		return
 	}
 	in.EnabledProtocols = adoptNewProtocols(in.EnabledProtocols, in.KnownProtocols)
 	in.KnownProtocols = append([]string(nil), allProtocols...)
 	settingsMu.Lock()
+	in.XrayPath, in.SingboxPath = appSettings.XrayPath, appSettings.SingboxPath
+	in.GeoCountryPath, in.GeoASNPath = appSettings.GeoCountryPath, appSettings.GeoASNPath
+	in.WebPort = appSettings.WebPort
 	appSettings = in
 	settingsMu.Unlock()
-	saveSettings()
-	// The imported settings may point the GeoIP databases at different files.
-	reloadGeoDatabases()
-	w.Write([]byte("ok"))
+	settingsSaved(w)
 }
 
 // handleOpenFolder opens the settings storage directory in the system file
 // manager (Explorer on Windows) so the user can see the settings file.
 func handleOpenFolder(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", 405)
-		return
-	}
 	dir := settingsDir()
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		http.Error(w, err.Error(), 500)
@@ -675,11 +591,6 @@ func writeGeoStatus(w http.ResponseWriter, ok bool, errMsg string) {
 // body stores the file in the settings directory, validates it, and reloads the
 // GeoIP resolver. POST ?kind=...&action=clear removes the selection.
 func handleGeoDB(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", 405)
-		return
-	}
 	kind := r.URL.Query().Get("kind")
 	fname := geoDBFilename(kind)
 	if fname == "" {
@@ -698,7 +609,7 @@ func handleGeoDB(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Upload: read the body (the picked .mmdb), validate, store, reload.
-	data, err := io.ReadAll(io.LimitReader(r.Body, 128<<20)) // 128 MB safety cap
+	data, err := io.ReadAll(r.Body) // capped for every request (guard.go)
 	if err != nil {
 		writeGeoStatus(w, false, "read upload: "+err.Error())
 		return
@@ -707,23 +618,15 @@ func handleGeoDB(w http.ResponseWriter, r *http.Request) {
 		writeGeoStatus(w, false, "file is empty or too small")
 		return
 	}
-	if err := os.MkdirAll(settingsDir(), 0755); err != nil {
-		writeGeoStatus(w, false, "create settings dir: "+err.Error())
-		return
-	}
-	// Write to a temp file first and validate before committing.
-	tmp := dest + ".tmp"
-	if err := os.WriteFile(tmp, data, 0644); err != nil {
-		writeGeoStatus(w, false, "write file: "+err.Error())
-		return
-	}
-	if _, err := OpenMMDB(tmp); err != nil {
-		os.Remove(tmp)
+	if _, err := ReadMMDB(data); err != nil {
 		writeGeoStatus(w, false, "not a valid MaxMind database: "+err.Error())
 		return
 	}
-	if err := os.Rename(tmp, dest); err != nil {
-		os.Remove(tmp)
+	if err := os.MkdirAll(settingsDir(), 0700); err != nil {
+		writeGeoStatus(w, false, "create settings dir: "+err.Error())
+		return
+	}
+	if err := replaceFile(dest, data, 0600); err != nil {
 		writeGeoStatus(w, false, "save file: "+err.Error())
 		return
 	}

@@ -11,8 +11,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"os"
 	"strings"
+	"sync"
 )
 
 // writeJSON writes v as a JSON response.
@@ -25,11 +25,6 @@ func writeJSON(w http.ResponseWriter, v interface{}) {
 // JSON {"paths": [...]}. Query params: multi=1, filter=exe|config, title=...
 // pickFilesNative is implemented per-platform (see pickfile_windows.go).
 func handlePickFile(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", 405)
-		return
-	}
 	multi := r.URL.Query().Get("multi") == "1"
 	filter := r.URL.Query().Get("filter")
 	title := r.URL.Query().Get("title")
@@ -38,7 +33,34 @@ func handlePickFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]interface{}{"ok": false, "error": err.Error(), "paths": []string{}})
 		return
 	}
+	rememberPicked(paths)
 	writeJSON(w, map[string]interface{}{"ok": true, "paths": paths})
+}
+
+// pickedFiles are the files chosen in the dialog since the start: the only ones
+// a request may have run as an engine or read as a list of sources.
+var pickedFiles sync.Map
+
+func rememberPicked(paths []string) {
+	for _, p := range paths {
+		pickedFiles.Store(p, true)
+	}
+}
+
+func wasPicked(path string) bool {
+	_, ok := pickedFiles.Load(path)
+	return ok
+}
+
+// isSourceList reports whether some of the sources were read from this file, so
+// that it can be read again.
+func isSourceList(path string) bool {
+	for _, s := range getSources() {
+		if s.File == path {
+			return true
+		}
+	}
+	return false
 }
 
 // handleReadSourceFile reads a local text file that lists source URLs (one per
@@ -48,11 +70,6 @@ func handlePickFile(w http.ResponseWriter, r *http.Request) {
 // file instead looks like a list of proxy configs (so the caller can add the
 // file itself as a local config source).
 func handleReadSourceFile(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", 405)
-		return
-	}
 	path := strings.TrimSpace(r.URL.Query().Get("path"))
 	if path == "" {
 		b, _ := io.ReadAll(io.LimitReader(r.Body, 8192))
@@ -62,7 +79,11 @@ func handleReadSourceFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]interface{}{"ok": false, "error": "empty path", "urls": []string{}})
 		return
 	}
-	data, err := os.ReadFile(path)
+	if !wasPicked(path) && !isSourceList(path) {
+		writeJSON(w, map[string]interface{}{"ok": false, "error": "choose the file with the button", "urls": []string{}})
+		return
+	}
+	data, err := readLimited(path, maxSourceBytes)
 	if err != nil {
 		writeJSON(w, map[string]interface{}{"ok": false, "error": err.Error(), "urls": []string{}})
 		return

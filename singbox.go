@@ -26,7 +26,7 @@ var singboxFingerprints = map[string]bool{
 }
 
 func singboxOutboundHysteria2(p *Hysteria2Params) map[string]interface{} {
-	if p == nil {
+	if p == nil || p.PinSHA256 != "" { // the pin is what the link trusts: xray checks it
 		return nil
 	}
 	alpn := splitALPN(p.ALPN)
@@ -36,6 +36,10 @@ func singboxOutboundHysteria2(p *Hysteria2Params) map[string]interface{} {
 	tls := map[string]interface{}{"enabled": true, "insecure": p.Insecure, "alpn": alpn}
 	if sni := firstNonEmpty(p.SNI, p.Host); sni != "" {
 		tls["server_name"] = sni
+	}
+	if p.ECH != "" {
+		tls["ech"] = map[string]interface{}{"enabled": true,
+			"config": []string{"-----BEGIN ECH CONFIGS-----", p.ECH, "-----END ECH CONFIGS-----"}}
 	}
 	out := map[string]interface{}{
 		"type": "hysteria2", "tag": "proxy",

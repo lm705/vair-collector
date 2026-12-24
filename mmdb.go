@@ -5,7 +5,7 @@ package main
 // Enough for GeoLite2-Country and GeoLite2-ASN.
 
 import (
-	"encoding/binary"
+	"bytes"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -16,23 +16,22 @@ import (
 // Public types
 // ─────────────────────────────────────────────────────────────────────────────
 
-// MMDBReader reads MaxMind DB files.
+// MMDBReader reads a MaxMind DB. The file is the user's, and may be cut short or
+// damaged: no number in it is believed without a look at the file's length.
 type MMDBReader struct {
-	data             []byte
-	nodeCount        uint32
-	recordSize       uint32 // 24, 28 or 32
-	nodeByteSize     uint32 // recordSize / 4
-	treeSize         uint32 // nodeCount * nodeByteSize
-	dataSectionStart uint32 // treeSize + 16
-	ipVersion        uint32
-	ipv4Start        uint32 // start node for IPv4 (cached)
+	data       []byte
+	nodeCount  int
+	recordSize int // 24, 28 or 32 bits
+	treeSize   int // bytes
+	ipVersion  int
+	ipv4Start  int // start node for IPv4 (cached)
 }
 
 // MMDBRecord is the result of a lookup.
 type MMDBRecord = map[string]interface{}
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Open / close
+// Open
 // ─────────────────────────────────────────────────────────────────────────────
 
 var metadataMarker = []byte("\xab\xcd\xefMaxMind.com")
@@ -43,34 +42,18 @@ func OpenMMDB(path string) (*MMDBReader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mmdb: read %s: %w", path, err)
 	}
-	if len(raw) < 100 {
-		return nil, errors.New("mmdb: file too small")
-	}
+	return ReadMMDB(raw)
+}
 
-	// Find the metadata marker (searching from the end)
-	markerPos := -1
-	for i := len(raw) - len(metadataMarker); i >= 0; i-- {
-		match := true
-		for j := 0; j < len(metadataMarker); j++ {
-			if raw[i+j] != metadataMarker[j] {
-				match = false
-				break
-			}
-		}
-		if match {
-			markerPos = i
-			break
-		}
-	}
-	if markerPos < 0 {
+// ReadMMDB is OpenMMDB for a file read already.
+func ReadMMDB(raw []byte) (*MMDBReader, error) {
+	marker := bytes.LastIndex(raw, metadataMarker)
+	if marker < 0 {
 		return nil, errors.New("mmdb: metadata marker not found")
 	}
-
-	r := &MMDBReader{data: raw}
-
-	// Decode metadata (the map after the marker)
-	metaOffset := uint32(markerPos + len(metadataMarker))
-	meta, _, err := r.decodeData(metaOffset)
+	start := marker + len(metadataMarker)
+	d := mmdbDecoder{data: raw, section: start, left: mmdbMaxValues} // pointers in the metadata count from its start
+	meta, _, err := d.value(start)
 	if err != nil {
 		return nil, fmt.Errorf("mmdb: decode metadata: %w", err)
 	}
@@ -78,37 +61,27 @@ func OpenMMDB(path string) (*MMDBReader, error) {
 	if !ok {
 		return nil, errors.New("mmdb: metadata is not a map")
 	}
+	number := func(key string) uint64 { n, _ := m[key].(uint64); return n }
 
-	r.nodeCount = toUint32(m["node_count"])
-	r.recordSize = toUint32(m["record_size"])
-	r.ipVersion = toUint32(m["ip_version"])
-
+	r := &MMDBReader{data: raw, recordSize: int(number("record_size")), ipVersion: int(number("ip_version"))}
 	if r.recordSize != 24 && r.recordSize != 28 && r.recordSize != 32 {
 		return nil, fmt.Errorf("mmdb: unsupported record_size %d", r.recordSize)
 	}
-
-	r.nodeByteSize = r.recordSize / 4
-	r.treeSize = r.nodeCount * r.nodeByteSize
-	r.dataSectionStart = r.treeSize + 16
-
+	nodeBytes := uint64(r.recordSize / 4)
+	if nodes := number("node_count"); nodes > uint64(marker)/nodeBytes {
+		return nil, fmt.Errorf("mmdb: the file is shorter than its %d nodes", nodes)
+	} else {
+		r.nodeCount, r.treeSize = int(nodes), int(nodes*nodeBytes)
+	}
 	// For IPv6 DBs: find the IPv4 start node (walk 96 zero bits)
 	if r.ipVersion == 6 {
-		node := uint32(0)
-		for i := 0; i < 96; i++ {
-			left, _, err := r.readNode(node)
-			if err != nil {
-				return nil, fmt.Errorf("mmdb: find ipv4 start: %w", err)
+		for range 96 {
+			if r.ipv4Start >= r.nodeCount {
+				break // all of IPv4 has one answer
 			}
-			node = left
-			if node >= r.nodeCount {
-				// no IPv4 data, use 0
-				node = 0
-				break
-			}
+			r.ipv4Start, _ = r.node(r.ipv4Start)
 		}
-		r.ipv4Start = node
 	}
-
 	return r, nil
 }
 
@@ -118,7 +91,7 @@ func OpenMMDB(path string) (*MMDBReader, error) {
 
 // Lookup looks up an address, IPv4 or IPv6, and returns the record or nil.
 func (r *MMDBReader) Lookup(ip netip.Addr) MMDBRecord {
-	node := uint32(0) // an IPv6 address starts at the root
+	node := 0 // an IPv6 address starts at the root
 	if ip.Is4() {
 		node = r.ipv4Start
 	} else if r.ipVersion != 6 {
@@ -126,61 +99,44 @@ func (r *MMDBReader) Lookup(ip netip.Addr) MMDBRecord {
 	}
 	for _, octet := range ip.AsSlice() {
 		for bit := 7; bit >= 0 && node < r.nodeCount; bit-- {
-			left, right, err := r.readNode(node)
-			if err != nil {
-				return nil
-			}
+			left, right := r.node(node)
 			node = left
 			if octet>>bit&1 == 1 {
 				node = right
 			}
 		}
 	}
-
-	if node == r.nodeCount {
-		return nil // no data
-	}
 	if node <= r.nodeCount {
-		return nil // still in the tree — error
+		return nil // no data (or still in the tree, which a whole file never has)
 	}
-
-	dataOffset := r.dataSectionStart + (node - r.nodeCount) - 16
-	val, _, err := r.decodeData(dataOffset)
+	d := mmdbDecoder{data: r.data, section: r.treeSize + 16, left: mmdbMaxValues}
+	val, _, err := d.value(r.treeSize + node - r.nodeCount)
 	if err != nil {
 		return nil
 	}
-	if m, ok := val.(map[string]interface{}); ok {
-		return m
-	}
-	return nil
+	m, _ := val.(map[string]interface{})
+	return m
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Reading tree nodes
-// ─────────────────────────────────────────────────────────────────────────────
-
-func (r *MMDBReader) readNode(nodeNum uint32) (left, right uint32, err error) {
-	offset := nodeNum * r.nodeByteSize
-	end := offset + r.nodeByteSize
-	if int(end) > len(r.data) {
-		return 0, 0, fmt.Errorf("mmdb: node %d out of bounds", nodeNum)
-	}
-	d := r.data[offset:end]
-
+// node reads the two records of a tree node (n < nodeCount: inside the file).
+func (r *MMDBReader) node(n int) (left, right int) {
+	size := r.recordSize / 4
+	d := r.data[n*size : (n+1)*size]
 	switch r.recordSize {
 	case 24:
-		left = uint32(d[0])<<16 | uint32(d[1])<<8 | uint32(d[2])
-		right = uint32(d[3])<<16 | uint32(d[4])<<8 | uint32(d[5])
+		return bigEndian(d[:3]), bigEndian(d[3:])
 	case 28:
-		left = uint32(d[0])<<16 | uint32(d[1])<<8 | uint32(d[2])
-		left |= (uint32(d[3]) >> 4) << 24
-		right = uint32(d[4])<<16 | uint32(d[5])<<8 | uint32(d[6])
-		right |= (uint32(d[3]) & 0x0f) << 24
-	case 32:
-		left = binary.BigEndian.Uint32(d[0:4])
-		right = binary.BigEndian.Uint32(d[4:8])
+		return int(d[3]>>4)<<24 | bigEndian(d[:3]), int(d[3]&0x0f)<<24 | bigEndian(d[4:])
 	}
-	return
+	return bigEndian(d[:4]), bigEndian(d[4:])
+}
+
+func bigEndian(b []byte) int {
+	n := 0
+	for _, x := range b {
+		n = n<<8 | int(x)
+	}
+	return n
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -191,112 +147,82 @@ func (r *MMDBReader) readNode(nodeNum uint32) (left, right uint32, err error) {
 const (
 	mmdbPointer = 1
 	mmdbString  = 2
-	mmdbDouble  = 3
-	mmdbBytes   = 4
 	mmdbUint16  = 5
 	mmdbUint32  = 6
 	mmdbMap     = 7
 	mmdbInt32   = 8
 	mmdbUint64  = 9
-	mmdbUint128 = 10
 	mmdbArray   = 11
 	mmdbBoolean = 14
-	mmdbFloat   = 15
 )
 
-func (r *MMDBReader) decodeData(offset uint32) (interface{}, uint32, error) {
-	if int(offset) >= len(r.data) {
-		return nil, offset, fmt.Errorf("mmdb: decode offset %d out of bounds (len=%d)", offset, len(r.data))
+// mmdbMaxValues is how many values one record may be made of: a real one has a
+// few hundred. Pointers that go round in a circle end here, too.
+const mmdbMaxValues = 10000
+
+var errMMDBDamaged = errors.New("mmdb: the file is damaged")
+
+type mmdbDecoder struct {
+	data    []byte
+	section int // what the pointers count from
+	left    int
+}
+
+// next are n bytes at pos, and the position after them.
+func (d *mmdbDecoder) next(pos, n int) ([]byte, int, error) {
+	if pos < 0 || n < 0 || pos > len(d.data) || n > len(d.data)-pos {
+		return nil, pos, errMMDBDamaged
+	}
+	return d.data[pos : pos+n], pos + n, nil
+}
+
+// value decodes the value at pos and returns the position after it. The types
+// the country and ASN databases do not use come back as nil.
+func (d *mmdbDecoder) value(pos int) (interface{}, int, error) {
+	if d.left--; d.left < 0 {
+		return nil, pos, errMMDBDamaged
+	}
+	b, pos, err := d.next(pos, 1)
+	if err != nil {
+		return nil, pos, err
+	}
+	kind, size := int(b[0]>>5), int(b[0]&0x1f)
+	if kind == 0 { // an extended type is in the next byte
+		if b, pos, err = d.next(pos, 1); err != nil {
+			return nil, pos, err
+		}
+		kind = int(b[0]) + 7
+	}
+	if kind == mmdbPointer {
+		n := size>>3 + 1
+		if b, pos, err = d.next(pos, n); err != nil {
+			return nil, pos, err
+		}
+		to := bigEndian(b)
+		if n < 4 {
+			to += (size & 7) << (8 * n)
+		}
+		to += []int{0, 2048, 526336, 0}[n-1]
+		val, _, err := d.value(d.section + to)
+		return val, pos, err
+	}
+	if size >= 29 {
+		n := size - 28
+		if b, pos, err = d.next(pos, n); err != nil {
+			return nil, pos, err
+		}
+		size = bigEndian(b) + []int{29, 285, 65821}[n-1]
 	}
 
-	ctrl := r.data[offset]
-	dtype := uint32(ctrl >> 5)
-	size := uint32(ctrl & 0x1f)
-	offset++
-
-	// Extended type
-	if dtype == 0 {
-		if int(offset) >= len(r.data) {
-			return nil, offset, errors.New("mmdb: unexpected EOF in extended type")
-		}
-		dtype = uint32(r.data[offset]) + 7
-		offset++
-	}
-
-	// Pointer
-	if dtype == mmdbPointer {
-		ptrSize := (size >> 3) & 3
-		ptrVal := size & 7
-		switch ptrSize {
-		case 0:
-			ptr := (ptrVal << 8) | uint32(r.data[offset])
-			offset++
-			val, _, err := r.decodeData(r.dataSectionStart + ptr)
-			return val, offset, err
-		case 1:
-			ptr := (ptrVal << 16) | uint32(r.data[offset])<<8 | uint32(r.data[offset+1]) + 2048
-			offset += 2
-			val, _, err := r.decodeData(r.dataSectionStart + ptr)
-			return val, offset, err
-		case 2:
-			ptr := (ptrVal << 24) | uint32(r.data[offset])<<16 | uint32(r.data[offset+1])<<8 | uint32(r.data[offset+2]) + 526336
-			offset += 3
-			val, _, err := r.decodeData(r.dataSectionStart + ptr)
-			return val, offset, err
-		case 3:
-			ptr := uint32(r.data[offset])<<24 | uint32(r.data[offset+1])<<16 | uint32(r.data[offset+2])<<8 | uint32(r.data[offset+3])
-			offset += 4
-			val, _, err := r.decodeData(r.dataSectionStart + ptr)
-			return val, offset, err
-		}
-	}
-
-	// Decode size for non-pointer types
-	if size == 29 {
-		size = 29 + uint32(r.data[offset])
-		offset++
-	} else if size == 30 {
-		size = 285 + uint32(r.data[offset])<<8 + uint32(r.data[offset+1])
-		offset += 2
-	} else if size == 31 {
-		size = 65821 + uint32(r.data[offset])<<16 + uint32(r.data[offset+1])<<8 + uint32(r.data[offset+2])
-		offset += 3
-	}
-
-	switch dtype {
-	case mmdbString:
-		end := offset + size
-		if int(end) > len(r.data) {
-			return nil, end, errors.New("mmdb: string out of bounds")
-		}
-		return string(r.data[offset:end]), end, nil
-
-	case mmdbUint16, mmdbUint32, mmdbUint64:
-		val := uint64(0)
-		for i := uint32(0); i < size; i++ {
-			val = (val << 8) | uint64(r.data[offset+i])
-		}
-		return val, offset + size, nil
-
-	case mmdbInt32:
-		val := int32(0)
-		for i := uint32(0); i < size; i++ {
-			val = (val << 8) | int32(r.data[offset+i])
-		}
-		return val, offset + size, nil
-
+	switch kind {
 	case mmdbMap:
-		m := make(map[string]interface{}, size)
-		pos := offset
-		for i := uint32(0); i < size; i++ {
+		m := map[string]interface{}{}
+		for range size {
 			var key, val interface{}
-			var err error
-			key, pos, err = r.decodeData(pos)
-			if err != nil {
+			if key, pos, err = d.value(pos); err != nil {
 				return nil, pos, err
 			}
-			val, pos, err = r.decodeData(pos)
-			if err != nil {
+			if val, pos, err = d.value(pos); err != nil {
 				return nil, pos, err
 			}
 			if k, ok := key.(string); ok {
@@ -304,58 +230,39 @@ func (r *MMDBReader) decodeData(offset uint32) (interface{}, uint32, error) {
 			}
 		}
 		return m, pos, nil
-
 	case mmdbArray:
-		arr := make([]interface{}, size)
-		pos := offset
-		for i := uint32(0); i < size; i++ {
+		var arr []interface{}
+		for range size {
 			var val interface{}
-			var err error
-			val, pos, err = r.decodeData(pos)
-			if err != nil {
+			if val, pos, err = d.value(pos); err != nil {
 				return nil, pos, err
 			}
-			arr[i] = val
+			arr = append(arr, val)
 		}
 		return arr, pos, nil
-
 	case mmdbBoolean:
-		return size != 0, offset, nil
-
-	case mmdbDouble:
-		// 8 bytes IEEE 754
-		return nil, offset + size, nil // not needed for our purposes
-
-	case mmdbFloat:
-		// 4 bytes IEEE 754
-		return nil, offset + size, nil
-
-	case mmdbBytes, mmdbUint128:
-		return r.data[offset : offset+size], offset + size, nil
-
-	default:
-		// Skip unknown types
-		return nil, offset + size, nil
+		return size != 0, pos, nil
 	}
+
+	if b, pos, err = d.next(pos, size); err != nil {
+		return nil, pos, err
+	}
+	switch kind {
+	case mmdbString:
+		return string(b), pos, nil
+	case mmdbUint16, mmdbUint32, mmdbUint64, mmdbInt32:
+		n := uint64(0)
+		for _, x := range b {
+			n = n<<8 | uint64(x)
+		}
+		return n, pos, nil
+	}
+	return nil, pos, nil
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
-
-func toUint32(v interface{}) uint32 {
-	switch n := v.(type) {
-	case uint64:
-		return uint32(n)
-	case int32:
-		return uint32(n)
-	case int:
-		return uint32(n)
-	case float64:
-		return uint32(n)
-	}
-	return 0
-}
 
 // mmdbGetStr extracts a string from a nested map by a chain of keys.
 // Example: mmdbGetStr(record, "country", "iso_code") -> "US"

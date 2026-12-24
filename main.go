@@ -13,8 +13,8 @@
 package main
 
 import (
+	"context"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -98,8 +98,6 @@ func main() {
 		os.Exit(2)
 	}
 
-	registerRoutes()
-
 	// Closing the console window (✕), logoff/shutdown, or Ctrl+C must terminate
 	// the collector and its engine children — otherwise they linger in the
 	// background. Windows delivers those via a console control handler; other
@@ -118,7 +116,7 @@ func main() {
 	}()
 
 	// The engines' versions: the probe configs are written for the current
-	// generation (xray 26.11+, sing-box 1.14+), and an older engine refuses or
+	// generation (xray 26.12+, sing-box 1.14+), and an older engine refuses or
 	// misreads parts of them — say so up front rather than in every failed row.
 	withVersion := func(kind, bin string) string {
 		v := engineVersion(kind, bin)
@@ -135,20 +133,24 @@ func main() {
 	if singboxBin != "" {
 		singboxLine = "sing-box:          " + withVersion(engineSingbox, singboxBin)
 	}
-	addr := fmt.Sprintf(":%d", port)
-	fmt.Printf("✅  Vair Collector → http://localhost%s\n"+
+	fmt.Printf("✅  Vair Collector → http://localhost:%d\n"+
 		"    xray:              %s\n"+
 		"    %s\n"+
 		"    sources:           %d\n"+
 		"    ping concurrency:  %d\n"+
 		"    speed concurrency: %d\n\n",
-		addr, withVersion(engineXray, xrayBin), singboxLine, len(getSources()), currentPingConcurrency(), currentSpeedConcurrency())
+		port, withVersion(engineXray, xrayBin), singboxLine, len(getSources()), currentPingConcurrency(), currentSpeedConcurrency())
 
 	initGeo()
 
-	go fetchAll()
+	if job, release, busy := running.take(context.Background(), "the fetch"); busy == "" {
+		go func() {
+			defer release()
+			fetchAll(job)
+		}()
+	}
 
-	if err := http.Serve(listener, nil); err != nil {
+	if err := listener.Serve(webInterface()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

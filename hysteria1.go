@@ -119,7 +119,7 @@ func hysteriaMbps(s string, def int) int {
 	case unit == "bps" || unit == "b":
 		n /= 1e6
 	}
-	return int(math.Round(math.Max(n, 1)))
+	return int(math.Round(math.Min(math.Max(n, 1), 1e6)))
 }
 
 // singboxOutboundHysteria builds the sing-box "hysteria" outbound; nil for a
@@ -163,6 +163,16 @@ func singboxOutboundHysteria(p *HysteriaParams) map[string]interface{} {
 // that is not a port or a range of ports is left out.
 func singboxServerPorts(spec string) []string {
 	var out []string
+	for _, r := range portRanges(spec) {
+		out = append(out, fmt.Sprintf("%d:%d", r[0], r[1]))
+	}
+	return out
+}
+
+// portRanges reads a port-hopping list ("443,20000-30000"): single ports and
+// ranges, those a port cannot have left out.
+func portRanges(spec string) [][2]int {
+	var out [][2]int
 	for _, part := range strings.Split(spec, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
@@ -177,7 +187,7 @@ func singboxServerPorts(spec string) []string {
 		if errA != nil || errB != nil || a < 1 || b > 65535 || a > b {
 			continue
 		}
-		out = append(out, fmt.Sprintf("%d:%d", a, b))
+		out = append(out, [2]int{a, b})
 	}
 	return out
 }

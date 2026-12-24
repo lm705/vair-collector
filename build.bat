@@ -22,13 +22,13 @@ if errorlevel 1 (
 )
 echo       OK  ^(vair-collector.exe^)
 
-if /i "%1"=="run" (
-    set XRAY=%2
-    if "%XRAY%"=="" set XRAY=xray.exe
-    echo [2/2] Starting: vair-collector.exe %XRAY%
+set "XRAY=%~2"
+if "%XRAY%"=="" set "XRAY=xray.exe"
+if /i "%~1"=="run" (
+    echo [2/2] Starting: vair-collector.exe "%XRAY%"
     echo       UI: http://localhost:^<port^> ^(the port is asked at start-up^)
     echo.
-    vair-collector.exe %XRAY%
+    vair-collector.exe "%XRAY%"
 ) else (
     echo.
     echo Usage:

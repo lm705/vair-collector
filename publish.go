@@ -18,20 +18,18 @@ type outConfig struct {
 	NewName string
 }
 
-// passedTests picks the configs fit to go out: with minSpeedMBps > 0 those
-// measured at that speed or faster, otherwise every one that answered the
-// ping. protoSet (nil = all) restricts to a protocol subset.
+// passedTests picks the configs fit to go out: every one that answered the last
+// ping, and with minSpeedMBps > 0 of those the ones measured at that speed or
+// faster. protoSet (nil = all) restricts to a protocol subset.
 func passedTests(ents []ConfigEntry, minSpeedMBps float64, protoSet map[string]bool) []ConfigEntry {
 	var out []ConfigEntry
 	for _, s := range ents {
 		if protoSet != nil && !protoSet[s.Protocol] {
 			continue
 		}
-		if minSpeedMBps > 0 {
-			if s.SpeedStatus == SpeedOK && s.SpeedMBps >= minSpeedMBps {
-				out = append(out, s)
-			}
-		} else if s.Status == PingOK && s.Delay >= 0 {
+		// A config that is dead now keeps the speed of an earlier test.
+		fast := minSpeedMBps <= 0 || s.SpeedStatus == SpeedOK && s.SpeedMBps >= minSpeedMBps
+		if s.Status == PingOK && fast {
 			out = append(out, s)
 		}
 	}
@@ -102,15 +100,8 @@ func sourceIsCIDR(srcs []*SourceEntry, idx int) bool {
 
 // liveResults is a copy of the current results and the sources they came from.
 func liveResults() ([]ConfigEntry, []*SourceEntry) {
-	app.mu.RLock()
-	ents := append([]*ConfigEntry(nil), app.entries...)
-	srcs := append([]*SourceEntry(nil), app.sources...)
-	app.mu.RUnlock()
-	snaps := make([]ConfigEntry, len(ents))
-	for i, e := range ents {
-		snaps[i] = e.snap()
-	}
-	return snaps, srcs
+	ents, srcs := app.results()
+	return snaps(ents), srcs
 }
 
 // linksText is one link a line.

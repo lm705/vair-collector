@@ -6,7 +6,7 @@
 # The versions are pinned below, each archive with its SHA-256: the collector's
 # probe configs are written for these engines (xray 26.11 dropped allowInsecure,
 # the HTTP/2 transport and plaintext VLESS/Trojan to public addresses, and moved
-# mKCP's obfuscation to finalmask - see xray.go), and a download that differs
+# mKCP's obfuscation to finalmask, 26.12 the lists of servers - see xray.go), and a download that differs
 # - a re-uploaded asset, a damaged transfer - stops the script instead of
 # replacing a working engine.
 #
@@ -22,15 +22,16 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference    = "SilentlyContinue"   # the bar makes a download in 5.1 many times slower
 Set-Location $PSScriptRoot
 
 # Update the version and the hash together, after testing the new engine
 # (go test ./... runs every probe config through both engines).
-$PinnedXray    = "v26.11.9"
-$PinnedSingbox = "v1.14.10"
+$PinnedXray    = "v26.12.22"
+$PinnedSingbox = "v1.14.11"
 $PinnedSha256 = @{
-    "XTLS/Xray-core/v26.11.9/Xray-windows-64.zip"                 = "1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d"
-    "SagerNet/sing-box/v1.14.10/sing-box-1.14.10-windows-amd64.zip" = "d7511909646e200c4e37ca518755d9c111d890eb41db7314e88c92c5f8005a77"
+    "XTLS/Xray-core/v26.12.22/Xray-windows-64.zip"                  = "911102b2e68f91e38c44a54081657c25c586a1f4119a809b68e24c2e382a369d"
+    "SagerNet/sing-box/v1.14.11/sing-box-1.14.11-windows-amd64.zip" = "8cccfc8e6c8f1fe5c52095f62140b86c0b507a94b94010db4281b7dec7c27405"
 }
 
 # GitHub's release CDN needs TLS 1.2+; Windows PowerShell 5.1 still negotiates

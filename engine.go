@@ -9,7 +9,10 @@ package main
 // otherwise runs on xray with the certificate checked.
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -57,7 +60,12 @@ func xrayRefusal(n *Node) string {
 		return ""
 	}
 	switch n.Kind {
-	case KindHysteria2, KindHysteria, KindTUIC, KindAnyTLS:
+	case KindHysteria2:
+		if n.Hysteria2 != nil && n.Hysteria2.PinSHA256 != "" {
+			return "" // xray is the one that checks the pin
+		}
+		return "xray is not used for hysteria2"
+	case KindHysteria, KindTUIC, KindAnyTLS:
 		return "xray doesn't carry " + string(n.Kind)
 	case KindSS:
 		p := n.SS
@@ -132,6 +140,13 @@ func validCertPins(s string) bool {
 	return len(parts) > 0
 }
 
+// validECHConfig reports whether s is an echConfigList in base64, the only form
+// of ech= Hysteria2's links have.
+func validECHConfig(s string) bool {
+	b, err := base64.StdEncoding.DecodeString(s)
+	return err == nil && len(b) > 2 && int(b[0])<<8|int(b[1]) == len(b)-2
+}
+
 // engineDecision picks the engine for a node and, when sing-box was chosen for
 // a protocol xray otherwise carries, says why.
 func engineDecision(n *Node) (engine, why string) {
@@ -174,6 +189,14 @@ func nodeUnsupportedReason(n *Node) string {
 	if sp := n.stream(); sp != nil && sp.PinnedCertSHA256 != "" && !validCertPins(sp.PinnedCertSHA256) {
 		return "pcs= is not a certificate's SHA-256 (expected 64 hex characters)"
 	}
+	if p := n.Hysteria2; p != nil {
+		if p.PinSHA256 != "" && !validCertPins(p.PinSHA256) {
+			return "pinSHA256= is not a certificate's SHA-256 (expected 64 hex characters)"
+		}
+		if p.ECH != "" && !validECHConfig(p.ECH) {
+			return "ech= is not an ECH configuration (expected base64)"
+		}
+	}
 	if r := xrayRefusal(n); r != "" && singboxOutboundForNode(n) == nil {
 		return r + ", and sing-box can't run this config either"
 	}
@@ -187,8 +210,8 @@ func nodeUnsupportedReason(n *Node) string {
 // The versions the configs here are written and tested for — the ones
 // download-engines.ps1 pins.
 const (
-	testedXrayVersion    = "26.11.9"
-	testedSingboxVersion = "1.14.10"
+	testedXrayVersion    = "26.12.22"
+	testedSingboxVersion = "1.14.11"
 )
 
 var (
@@ -299,18 +322,21 @@ func engineVersionNote(kind, version string) string {
 
 const singboxStartupTimeout = 10 * time.Second
 
-// withEngine picks the engine for the node, writes a probe config, launches the
-// binary, waits for its HTTP proxy port, then runs fn against it.
-func withEngine(n *Node, ttl time.Duration, fn func(tr *http.Transport) error) error {
+// withEngine picks the engine for the node, launches it with a probe config
+// and, once its HTTP proxy port answers, runs use against it. ttl is how long
+// the engine lives at the most, and use's context with it; ctx ends all of it at
+// once.
+func withEngine(ctx context.Context, n *Node, ttl time.Duration, use func(ctx context.Context, tr *http.Transport) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	httpPort, err := findFreePort()
 	if err != nil {
-		return fmt.Errorf("no free port")
+		return err
 	}
 	engine, why := engineDecision(n)
 	var bin string
 	var cfg map[string]interface{}
-	var args []string
-	startup := xrayStartupTimeout
 	if engine == engineSingbox {
 		bin = currentSingboxBin()
 		if bin == "" {
@@ -320,15 +346,12 @@ func withEngine(n *Node, ttl time.Duration, fn func(tr *http.Transport) error) e
 			return fmt.Errorf("%s needs sing-box — set its location in Auto Run → Engines", n.Kind)
 		}
 		cfg = buildSingboxTestConfig(n, httpPort)
-		args = []string{"run", "--disable-color", "-c"}
-		startup = singboxStartupTimeout
 	} else {
 		bin = currentXrayBin()
 		if bin == "" {
 			return fmt.Errorf("xray not configured — set its location in Auto Run → Engines")
 		}
 		cfg = buildXrayTestConfig(n, httpPort)
-		args = []string{"run", "-c"}
 	}
 	if cfg == nil {
 		if why != "" {
@@ -336,73 +359,73 @@ func withEngine(n *Node, ttl time.Duration, fn func(tr *http.Transport) error) e
 		}
 		return fmt.Errorf("unsupported protocol %s", n.Kind)
 	}
-	return runEngine(engine, bin, args, cfg, httpPort, startup, ttl, fn)
+	return runEngine(ctx, engine, bin, cfg, httpPort, ttl, use)
 }
 
-// runEngine launches `bin <args> <cfg>`, registers its PID, waits for the HTTP
-// proxy on httpPort, runs fn, then kills it. Both xray and sing-box expose an
-// HTTP inbound in the probe config, so one launcher drives both.
-func runEngine(engine, bin string, args []string, cfg map[string]interface{}, httpPort int, startup, ttl time.Duration, fn func(tr *http.Transport) error) error {
-	tmpPath, err := writeTempJSON(cfg, engine+"-test-*.json")
+// runEngine launches an engine, waits for the HTTP proxy on httpPort, runs use,
+// then kills it. The config goes in through stdin: it holds the server's
+// address and password, and a file of it would stay in the temporary folder
+// whenever the collector is closed in the middle of a test.
+func runEngine(ctx context.Context, engine, bin string, cfg map[string]interface{}, httpPort int, ttl time.Duration, use func(ctx context.Context, tr *http.Transport) error) error {
+	config, err := json.Marshal(cfg)
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	defer os.Remove(tmpPath)
-
-	ctx, cancel := context.WithTimeout(context.Background(), ttl)
+	args, startup := []string{"run", "-c", "stdin:"}, xrayStartupTimeout
+	if engine == engineSingbox {
+		args, startup = []string{"run", "--disable-color", "-c", "stdin"}, singboxStartupTimeout
+	}
+	life, cancel := context.WithTimeout(ctx, ttl)
 	defer cancel()
-
-	cmd := exec.CommandContext(ctx, bin, append(args, tmpPath)...)
+	cmd := exec.CommandContext(life, bin, args...)
+	cmd.Stdin = bytes.NewReader(config)
 	// Capture BOTH streams: xray prints "Failed to start: …" on stdout, sing-box
 	// its FATAL line on stderr. Either way, if the engine rejects a config and
 	// exits, we report WHY instead of a bare "exited before port opened".
 	out := &limitedWriter{max: 8192}
-	cmd.Stdout = out
-	cmd.Stderr = out
+	cmd.Stdout, cmd.Stderr = out, out
 	hideProcessAttr(cmd)
-
-	if err = cmd.Start(); err != nil {
+	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("%s start: %w", engineLabel(engine), err)
 	}
-
-	proc := cmd.Process
-	trackProc(proc)
-
-	// The only owner of cmd.Wait() is this goroutine.
-	// A buffer of 1 guarantees the goroutine always finishes, even after we returned.
-	waitDone := make(chan error, 1)
-	go func() { waitDone <- cmd.Wait() }()
-
+	trackProc(cmd.Process)
+	gone := make(chan error, 1)
+	go func() { gone <- cmd.Wait() }()
+	exited := false
 	defer func() {
-		cancel()        // context -> CommandContext kills the process
-		_ = proc.Kill() // safety-net Kill
-		select {
-		case <-waitDone:
-		case <-time.After(2 * time.Second):
+		cmd.Process.Kill()
+		if !exited {
+			select {
+			case <-gone:
+			case <-time.After(2 * time.Second):
+			}
 		}
-		untrackProc(proc)
+		untrackProc(cmd.Process)
 	}()
 
-	// portReady is buffered (1): the waitForPort goroutine can ALWAYS send
-	// its result and exit, even if select already took another branch.
-	portReady := make(chan bool, 1)
-	go func() {
-		portReady <- waitForPort(httpPort, time.Now().Add(startup))
-	}()
-
+	listening := make(chan bool, 1)
+	go func() { listening <- waitForPort(life, httpPort, startup) }()
 	select {
-	case <-waitDone:
-		// cmd.Wait() has returned, so the output is fully captured.
+	case <-gone: // cmd.Wait has returned, so the output is all in
+		exited = true
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if reason := engineFailure(out.String()); reason != "" {
 			return fmt.Errorf("%s: %s", engineLabel(engine), reason)
 		}
 		return fmt.Errorf("%s exited before its port opened", engineLabel(engine))
-	case ready := <-portReady:
-		if !ready {
+	case up := <-listening:
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !up {
 			return fmt.Errorf("%s: port not ready after %s", engineLabel(engine), startup)
 		}
 	}
-	return fn(makeTransport(httpPort))
+	tr := makeTransport(httpPort)
+	defer tr.CloseIdleConnections()
+	return use(life, tr)
 }
 
 func engineLabel(engine string) string {
@@ -479,8 +502,5 @@ func engineFailure(s string) string {
 	if i := strings.Index(pick, ": "); i > 0 && !strings.Contains(pick[:i], " ") && strings.Contains(pick[:i], "/") {
 		pick = pick[i+2:]
 	}
-	if len(pick) > 200 {
-		pick = pick[:200] + "…"
-	}
-	return pick
+	return cut(pick, 200)
 }

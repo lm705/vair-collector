@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -187,7 +188,7 @@ func (g *GeoResolver) hasDB() bool {
 // ─────────────────────────────────────────────────────────────────────────────
 
 func (g *GeoResolver) loadCIDRWhitelist() {
-	nets, err := fetchCIDRWhitelist(cidrWhiteURL)
+	nets, err := fetchCIDRWhitelist(context.Background(), cidrWhiteURL)
 	if err != nil {
 		fmt.Printf("  ⚠️  CIDR whitelist: %v\n", err)
 		return
@@ -199,11 +200,11 @@ func (g *GeoResolver) loadCIDRWhitelist() {
 }
 
 // RefreshCIDRWhitelist refreshes the CIDR whitelist and clears the DNS cache.
-func (g *GeoResolver) RefreshCIDRWhitelist() {
+func (g *GeoResolver) RefreshCIDRWhitelist(ctx context.Context) {
 	// Clear the DNS cache — domains may change IP
 	g.ClearDNSCache()
 
-	nets, err := fetchCIDRWhitelist(cidrWhiteURL)
+	nets, err := fetchCIDRWhitelist(ctx, cidrWhiteURL)
 	if err != nil {
 		return
 	}
@@ -212,9 +213,13 @@ func (g *GeoResolver) RefreshCIDRWhitelist() {
 	g.mu.Unlock()
 }
 
-func fetchCIDRWhitelist(url string) (*cidrSet, error) {
+func fetchCIDRWhitelist(ctx context.Context, url string) (*cidrSet, error) {
 	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Get(url)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch: %w", err)
 	}
@@ -225,7 +230,7 @@ func fetchCIDRWhitelist(url string) (*cidrSet, error) {
 	}
 
 	set := &cidrSet{}
-	scanner := bufio.NewScanner(resp.Body)
+	scanner := bufio.NewScanner(io.LimitReader(resp.Body, maxSourceBytes))
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
@@ -560,14 +565,4 @@ func geoDBLoaded() (country, asn bool) {
 	}
 	c, a := geo.dbs()
 	return c != nil, a != nil
-}
-
-// isSrcCIDR reports whether the config's source is a CIDR source.
-func isSrcCIDR(srcIdx int) bool {
-	app.mu.RLock()
-	defer app.mu.RUnlock()
-	if srcIdx >= 0 && srcIdx < len(app.sources) && app.sources[srcIdx] != nil {
-		return strings.Contains(strings.ToUpper(app.sources[srcIdx].URL), "CIDR")
-	}
-	return false
 }

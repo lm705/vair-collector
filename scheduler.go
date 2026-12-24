@@ -1,9 +1,9 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strings"
-	"sync/atomic"
 	"time"
 )
 
@@ -77,6 +77,8 @@ type SchedRunLog struct {
 	// Save to local file
 	FileSaved int    `json:"file_saved"`
 	FileErr   string `json:"file_err,omitempty"`
+	// Stopped: the run was stopped before its end, and nothing went out.
+	Stopped bool `json:"stopped,omitempty"`
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -84,10 +86,7 @@ type SchedRunLog struct {
 // ─────────────────────────────────────────────────────────────────────────────
 
 func collectSchedLog(runNum int, runStart time.Time) SchedRunLog {
-	app.mu.RLock()
-	ents := make([]*ConfigEntry, len(app.entries))
-	copy(ents, app.entries)
-	app.mu.RUnlock()
+	ents, _ := app.results()
 
 	log := SchedRunLog{
 		Run:       runNum,
@@ -114,7 +113,7 @@ func collectSchedLog(runNum int, runStart time.Time) SchedRunLog {
 		}
 		if s.Status == PingOK {
 			ss := s.SpeedStatus
-			if ss == SpeedOK || ss == SpeedFailed || ss == SpeedSkipped || ss == SpeedReping || ss == SpeedTesting {
+			if ss == SpeedOK || ss == SpeedFailed || ss == SpeedSkipped {
 				log.P2Cand++
 			}
 			if ss == SpeedOK && s.SpeedMBps > 0 {
@@ -138,196 +137,134 @@ func collectSchedLog(runNum int, runStart time.Time) SchedRunLog {
 	return log
 }
 
-// runScheduleLoop is the main auto-testing loop.
+// runAutoRun is Auto Run from its start to its stop.
 //
 // ParallelTimer=false (sequential): test -> pause intervalMin -> test -> ...
-// ParallelTimer=true  (parallel):   the test and the pause run together;
+// ParallelTimer=true  (parallel):   the interval counts from the start of a run;
 //
 //	if the test took less than intervalMin, wait the remainder;
 //	if it took longer, start the next run immediately.
-func runScheduleLoop(cfg SchedConfig) {
-	if !atomic.CompareAndSwapInt32(&app.schedRunning, 0, 1) {
+func runAutoRun(ctx context.Context, cfg SchedConfig) {
+	tell := func(t string, v interface{}) { app.broadcast(SSEEvent{Type: t, Payload: v}) }
+	tell("sched_running", true)
+	interval := time.Duration(cfg.IntervalMin) * time.Minute
+
+	if !countdown(ctx, time.Now().Add(time.Duration(cfg.DelayMin)*time.Minute), map[string]interface{}{"phase": "delay"}) {
 		return
 	}
-	defer atomic.StoreInt32(&app.schedRunning, 0)
-	atomic.StoreInt32(&app.schedStop, 0)
-
-	broadcast := func(t string, v interface{}) {
-		app.broadcast(SSEEvent{Type: t, Payload: v})
-	}
-	stopped := func() bool { return atomic.LoadInt32(&app.schedStop) == 1 }
-
-	// Initial delay
-	for i := 0; i < cfg.DelayMin*60; i++ {
-		if stopped() {
-			broadcast("sched_stopped", nil)
-			return
-		}
-		if i%15 == 0 {
-			broadcast("sched_countdown", map[string]interface{}{
-				"phase": "delay", "remaining_sec": cfg.DelayMin*60 - i,
-			})
-		}
-		time.Sleep(time.Second)
-	}
-
 	// Continue run numbering from the last logged run, so stopping and starting
 	// Auto Run again does not restart the counter at 1.
-	runNum := 0
+	run := 0
 	app.schedMu.Lock()
 	if n := len(app.schedLogs); n > 0 {
-		runNum = app.schedLogs[n-1].Run
+		run = app.schedLogs[n-1].Run
 	}
 	app.schedMu.Unlock()
 	for {
-		if stopped() {
-			break
+		run++
+		start := time.Now()
+		tell("sched_run_start", map[string]interface{}{"run": run, "started_at": start.Format("2006-01-02 15:04:05")})
+		// A test started by hand between the runs is let finish.
+		tell("sched_phase", map[string]interface{}{"run": run, "phase": "queue"})
+		job, release, err := running.wait(ctx, "Auto Run")
+		if err != nil {
+			return
 		}
-		runNum++
-		runStart := time.Now()
-		broadcast("sched_run_start", map[string]interface{}{
-			"run": runNum, "started_at": runStart.Format("2006-01-02 15:04:05"),
-		})
-
-		// ── Parallel-timer mode: start the timer in the background ─────────
-		timerDone := make(chan struct{})
-		var timerStarted time.Time
+		wait := map[string]interface{}{"phase": "wait", "interval_min": cfg.IntervalMin, "run": run}
+		next := start.Add(interval)
+		shown := make(chan struct{})
+		go func() {
+			defer close(shown)
+			if cfg.ParallelTimer { // the time left is shown while the test runs, too
+				countdown(job, next, map[string]interface{}{"phase": "parallel_wait", "interval_min": cfg.IntervalMin, "run": run})
+			}
+		}()
+		autoRunOnce(job, cfg, run, start, tell)
+		release()
+		<-shown
 		if cfg.ParallelTimer {
-			timerStarted = time.Now()
-			go func() {
-				defer close(timerDone)
-				total := cfg.IntervalMin * 60
-				for i := 0; i < total; i++ {
-					if stopped() {
-						return
-					}
-					if i%15 == 0 {
-						broadcast("sched_countdown", map[string]interface{}{
-							"phase": "parallel_wait", "remaining_sec": total - i,
-							"interval_min": cfg.IntervalMin, "run": runNum,
-						})
-					}
-					time.Sleep(time.Second)
-				}
-			}()
-		}
-
-		// ── Stage 1: fetch sources + ping ──────────────────────────
-		broadcast("sched_phase", map[string]interface{}{"run": runNum, "phase": "fetch"})
-		fetchAll()
-
-		if stopped() {
-			if cfg.ParallelTimer {
-				<-timerDone
-			}
-			break
-		}
-
-		broadcast("sched_phase", map[string]interface{}{"run": runNum, "phase": "ping"})
-		runPingAll()
-
-		if stopped() {
-			if cfg.ParallelTimer {
-				<-timerDone
-			}
-			break
-		}
-
-		// ── Stage 2: speed ─────────────────────────────────────────────
-		broadcast("sched_phase", map[string]interface{}{"run": runNum, "phase": "speed"})
-		runSpeedAll()
-
-		// ── GitHub publish ────────────────────────────────────────────────
-		var ghPublished int
-		var ghErr string
-		if cfg.PublishGithub {
-			broadcast("sched_phase", map[string]interface{}{"run": runNum, "phase": "github"})
-			n, err := publishToGithub(cfg.MinSpeedMBps)
-			ghPublished = n // record partial success even if some files failed
-			if err != nil {
-				ghErr = err.Error()
-				fmt.Printf("⚠  [%s] GitHub publish error: %v\n", time.Now().Format("2006-01-02 15:04:05"), err)
-			}
-			if n > 0 {
-				fmt.Printf("✅  [%s] GitHub: published %d configs (min speed: %.1f MB/s)\n", time.Now().Format("2006-01-02 15:04:05"), n, cfg.MinSpeedMBps)
-			}
-		}
-
-		// ── Save to local file(s) ──────────────────────────────────────────
-		var fileSaved int
-		var fileErr string
-		fileTargets := localFileTargets(cfg)
-		if cfg.SaveFile && len(fileTargets) > 0 {
-			broadcast("sched_phase", map[string]interface{}{"run": runNum, "phase": "file"})
-			n, err := saveConfigsToFile(fileTargets, fileMinSpeed(cfg))
-			fileSaved = n
-			if err != nil {
-				fileErr = err.Error()
-				fmt.Printf("⚠  [%s] Save-to-file error: %v\n", time.Now().Format("2006-01-02 15:04:05"), err)
-			}
-			if n > 0 {
-				fmt.Printf("✅  [%s] Saved %d configs to %d file(s)\n", time.Now().Format("2006-01-02 15:04:05"), n, len(fileTargets))
-			}
-		}
-
-		// ── Save the log ────────────────────────────────────────────────
-		entry := collectSchedLog(runNum, runStart)
-		entry.GithubPublished = ghPublished
-		entry.GithubErr = ghErr
-		entry.GithubMinSpeed = cfg.MinSpeedMBps
-		entry.FileSaved = fileSaved
-		entry.FileErr = fileErr
-
-		// Snapshot this run's full results so it can be reviewed later (View on
-		// the run card opens it in a new tab). Keeps the last N; session-only.
-		entry.SnapshotID = saveSnapshot(fmt.Sprintf("Run #%d · %s", runNum, runStart.Format("15:04:05")))
-
-		app.schedMu.Lock()
-		app.schedLogs = append(app.schedLogs, entry)
-		app.schedMu.Unlock()
-		broadcast("sched_run_done", entry)
-
-		if stopped() {
-			if cfg.ParallelTimer {
-				<-timerDone
-			}
-			break
-		}
-
-		// ── Pause until the next run ───────────────────────────────────
-		if cfg.ParallelTimer {
-			// Wait for the background timer to finish (it may already have)
-			broadcast("sched_phase", map[string]interface{}{"run": runNum, "phase": "parallel_settling"})
-			<-timerDone
-			// If the timer already expired — a small stop check, then the next run
-			if stopped() {
-				break
-			}
-			// If the timer has not expired yet — <-timerDone already blocked above
-			elapsed := time.Since(timerStarted)
-			remaining := time.Duration(cfg.IntervalMin)*time.Minute - elapsed
-			if remaining > 0 {
-				// This case should not happen (timerDone is closed only after a full cycle),
-				// but keep an extra guard just in case
-				time.Sleep(remaining)
-			}
+			wait["phase"] = "parallel_wait"
+			tell("sched_phase", map[string]interface{}{"run": run, "phase": "parallel_settling"})
 		} else {
-			// Sequential mode: the pause starts AFTER the test finishes
-			total := cfg.IntervalMin * 60
-			for i := 0; i < total; i++ {
-				if stopped() {
-					broadcast("sched_stopped", nil)
-					return
-				}
-				if i%15 == 0 {
-					broadcast("sched_countdown", map[string]interface{}{
-						"phase": "wait", "remaining_sec": total - i,
-						"interval_min": cfg.IntervalMin, "run": runNum,
-					})
-				}
-				time.Sleep(time.Second)
-			}
+			next = time.Now().Add(interval)
+		}
+		if !countdown(ctx, next, wait) {
+			return
 		}
 	}
-	broadcast("sched_stopped", nil)
+}
+
+// countdown waits for a moment and tells the pages what is left; false when it
+// was cut short.
+func countdown(ctx context.Context, until time.Time, about map[string]interface{}) bool {
+	for {
+		left := time.Until(until)
+		if left <= 0 {
+			return ctx.Err() == nil
+		}
+		now := map[string]interface{}{"remaining_sec": int(left.Round(time.Second).Seconds())}
+		for k, v := range about {
+			now[k] = v
+		}
+		app.broadcast(SSEEvent{Type: "sched_countdown", Payload: now})
+		if !pause(ctx, min(left, 15*time.Second)) {
+			return false
+		}
+	}
+}
+
+// autoRunOnce is one run: fetch, ping, speed, and then the results go out. A
+// run that was stopped publishes nothing: what it has is a part of the list,
+// and it would take the place of a whole one.
+func autoRunOnce(ctx context.Context, cfg SchedConfig, run int, start time.Time, tell func(string, interface{})) {
+	phase := func(name string) { tell("sched_phase", map[string]interface{}{"run": run, "phase": name}) }
+	for _, stage := range []struct {
+		name string
+		do   func(context.Context)
+	}{{"fetch", fetchAll}, {"ping", runPingAll}, {"speed", runSpeedAll}} {
+		phase(stage.name)
+		stage.do(ctx)
+		if ctx.Err() != nil {
+			break
+		}
+	}
+
+	var out SchedRunLog
+	now := func() string { return time.Now().Format("2006-01-02 15:04:05") }
+	if ctx.Err() == nil && cfg.PublishGithub {
+		phase("github")
+		n, err := publishToGithub(ctx, cfg.MinSpeedMBps)
+		out.GithubPublished = n // record partial success even if some files failed
+		if err != nil {
+			out.GithubErr = err.Error()
+			fmt.Printf("⚠  [%s] GitHub publish error: %v\n", now(), err)
+		}
+		if n > 0 {
+			fmt.Printf("✅  [%s] GitHub: published %d configs (min speed: %.1f MB/s)\n", now(), n, cfg.MinSpeedMBps)
+		}
+	}
+	if targets := localFileTargets(cfg); ctx.Err() == nil && cfg.SaveFile && len(targets) > 0 {
+		phase("file")
+		n, err := saveConfigsToFile(targets, fileMinSpeed(cfg))
+		out.FileSaved = n
+		if err != nil {
+			out.FileErr = err.Error()
+			fmt.Printf("⚠  [%s] Save-to-file error: %v\n", now(), err)
+		}
+		if n > 0 {
+			fmt.Printf("✅  [%s] Saved %d configs to %d file(s)\n", now(), n, len(targets))
+		}
+	}
+
+	entry := collectSchedLog(run, start)
+	entry.GithubPublished, entry.GithubErr, entry.GithubMinSpeed = out.GithubPublished, out.GithubErr, cfg.MinSpeedMBps
+	entry.FileSaved, entry.FileErr = out.FileSaved, out.FileErr
+	entry.Stopped = ctx.Err() != nil
+	// Snapshot this run's full results so it can be reviewed later (View on
+	// the run card opens it in a new tab). Keeps the last N; session-only.
+	entry.SnapshotID = saveSnapshot(fmt.Sprintf("Run #%d · %s", run, start.Format("15:04:05")))
+	app.schedMu.Lock()
+	app.schedLogs = append(app.schedLogs, entry)
+	app.schedMu.Unlock()
+	tell("sched_run_done", entry)
 }

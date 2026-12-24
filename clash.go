@@ -112,6 +112,11 @@ func clashProxyLink(p map[string]interface{}) (link, why string) {
 		// Port hopping alone ("ports: 20000-30000"): the first port of the range.
 		e.port = firstPortOf(cStr(p["ports"]))
 	}
+	// Reached through another proxy of the document: tested as an ordinary server
+	// it would be dialled directly, and be published as one that works by itself.
+	if via := strings.TrimSpace(cStr(p["dialer-proxy"])); via != "" {
+		return "", e.typ + " (goes through another proxy: dialer-proxy)"
+	}
 	var err error
 	switch e.typ {
 	case "ss":
@@ -423,6 +428,9 @@ func clashHysteria2(e clashEntry) (string, error) {
 		setIf(q, "obfs-password", cStr(e.p["obfs-password"]))
 	}
 	setIf(q, "pinSHA256", cStr(e.p["fingerprint"]))
+	if ech := cMap(e.p["ech-opts"]); ech != nil && cBool(ech["enable"]) {
+		setIf(q, "ech", cStr(ech["config"]))
+	}
 	setIf(q, "mport", cStr(e.p["ports"]))
 	setIf(q, "up", cStr(e.p["up"]))
 	setIf(q, "down", cStr(e.p["down"]))

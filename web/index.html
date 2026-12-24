@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Vair Collector</title>
 <style>
-@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap');
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
   --bg:#0a0a0a;--bg2:#111;--bg3:#161616;--bg4:#1c1c1c;
@@ -412,7 +411,7 @@ input[type=number]{-moz-appearance:textfield}
     <div class="chip" title="Average speed"><div class="cv t" id="sp-avg">—</div><div class="cl">avg MB/s</div></div>
     <div class="chip" title="Median speed (p50)"><div class="cv a" id="sp-p50">—</div><div class="cl">p50 MB/s</div></div>
   </div>
-  <div class="sinfo" id="sinfo">xray: <span id="si-xray">—</span></div>
+  <div class="sinfo" id="sinfo"><span id="si-off" style="display:none">disconnected — retrying…</span><span id="si-on">xray: <span id="si-xray">—</span></span></div>
   <div class="spacer"></div>
   <!-- Tab 1 buttons -->
   <div class="hbtns" id="btns-p1">
@@ -857,7 +856,8 @@ input[type=number]{-moz-appearance:textfield}
           <label class="sched-lbl">Personal Access Token (PAT)</label>
           <div style="display:flex;align-items:stretch;gap:4px">
             <input class="sched-in" id="set-gh-pat" type="password" style="flex:1;text-align:left" autocomplete="off" spellcheck="false" onchange="saveTestingSettings()">
-            <button type="button" class="btn ghost" style="flex-shrink:0;padding:0 10px" onclick="toggleGhPatVisible(this)" title="Show / hide token">👁</button>
+            <button type="button" class="btn ghost" style="flex-shrink:0;padding:0 10px" onclick="toggleGhPatVisible(this)" title="Show / hide what is typed">👁</button>
+            <button type="button" class="btn ghost" id="gh-pat-forget" style="flex-shrink:0;padding:0 10px;display:none" onclick="forgetPat()" title="Remove the saved token">✕</button>
           </div>
         </div>
       </div>
@@ -1003,12 +1003,18 @@ function switchTab(n) {
 // ── SSE ────────────────────────────────────────────────────────────────────
 // When opened as /?snapshot=ID the page is a read-only viewer of a saved
 // snapshot: no live stream, no testing — it just loads that snapshot's data.
-const SNAPSHOT_ID = new URLSearchParams(location.search).get('snapshot');
+const SNAPSHOT_ID = encodeURIComponent(new URLSearchParams(location.search).get('snapshot') || '');
 let es = null;
 if (!SNAPSHOT_ID) {
   es = new EventSource('/api/stream');
   es.onmessage = e => { try { dispatch(JSON.parse(e.data)); } catch(_){} };
-  es.onerror   = () => { document.getElementById('sinfo').textContent = 'disconnected — retrying…'; };
+  es.onopen    = () => showConnected(true);
+  es.onerror   = () => showConnected(false);
+}
+
+function showConnected(on) {
+  document.getElementById('si-off').style.display = on ? 'none' : '';
+  document.getElementById('si-on').style.display  = on ? '' : 'none';
 }
 
 function dispatch(ev) {
@@ -1019,6 +1025,7 @@ function dispatch(ev) {
     case 'fetch_start':    onFetchStart(ev.payload);    break;
     case 'fetch_done':     onFetchDone(ev.payload);     break;
     case 'entry_update':   onEntryUpdate(ev.payload);   break;
+    case 'ping_reset':     onPingReset();               break;
     case 'ping_start':     onPingStart(ev.payload);     break;
     case 'ping_progress':  onPingProgress(ev.payload);  break;
     case 'ping_done':      onPingDone(ev.payload);      break;
@@ -1038,9 +1045,53 @@ function dispatch(ev) {
 }
 
 // ── Server info ────────────────────────────────────────────────────────────
+// The first event of a connection. What is going on is told right after it, so
+// what this page knew before (of a run that ended while it was disconnected, of
+// a collector that was closed) does not count any more.
 function onServerInfo(p) {
+  fetchRunning = pingRunning = speedRunning = false;
+  onSchedStopped();
+  document.getElementById('sched-phase-txt').textContent = '';
   document.getElementById('si-xray').textContent = p.xray || '—';
   totalSrcs = p.sources || 0;
+}
+
+// ── Buttons ────────────────────────────────────────────────────────────────
+// One place decides what can be pressed: what is running, and what there is to
+// work with.
+function syncButtons() {
+  let n = 0, alive = 0, measured = 0;
+  for (const e of Object.values(entries)) {
+    n++;
+    if (e.status === 'ok') { alive++; if (e.speed_status === 'ok') measured++; }
+  }
+  const busy = fetchRunning || pingRunning || speedRunning;
+  const off = (id, v) => { document.getElementById(id).disabled = v; };
+  off('btn-reload',     busy);
+  off('btn-ping',       busy || n === 0);
+  off('btn-ping-stop',  !pingRunning);
+  off('btn-export',     pingRunning || alive === 0);
+  off('btn-speed',      busy || alive === 0);
+  off('btn-speed-stop', !speedRunning);
+  off('btn-speed-exp',  speedRunning || measured === 0);
+}
+
+// statsSoon recounts the totals: they go over the whole list, so many results
+// in a row are counted once.
+let _statsT = null;
+const _statsSrc = new Set();
+function statsSoon(srcIdx) {
+  _statsSrc.add(srcIdx);
+  if (_statsT) return;
+  _statsT = setTimeout(() => {
+    _statsT = null;
+    _statsSrc.forEach(updateSrcRowPingStats);
+    _statsSrc.clear();
+    updateGlobalStats();
+    updateSpeedStats();
+    if (currentTab === 2) updateSp2SrcPanel();
+    syncButtons();
+  }, 200);
 }
 
 // ── Sources init ───────────────────────────────────────────────────────────
@@ -1063,10 +1114,7 @@ function onSourcesInit(list) {
 function onFetchStart(total) {
   fetchRunning = true;
   setProg('prog-fill', 0, 'indeterminate');
-  document.getElementById('btn-ping').disabled      = true;
-  document.getElementById('btn-ping-stop').disabled = true;
-  document.getElementById('btn-reload').disabled    = true;
-  document.getElementById('btn-speed').disabled     = true;
+  syncButtons();
 }
 
 function onSourceUpdate(s) {
@@ -1087,15 +1135,23 @@ function onFetchDone(p) {
   updateAllSrcPingStats();
 
   const n = Object.keys(entries).length;
-  document.getElementById('btn-ping').disabled      = n === 0;
-  document.getElementById('btn-ping-stop').disabled = true;
-  document.getElementById('btn-export').disabled    = true;
-  document.getElementById('btn-reload').disabled    = false;
-  document.getElementById('btn-speed').disabled     = true; // needs ping first
+  syncButtons();
   document.getElementById('msg').style.display   = 'none';
   document.getElementById('ctbl').style.display  = '';
   document.getElementById('prog-txt').textContent = 'Fetched ' + n + ' configs from ' + Object.keys(srcs).length + ' sources';
   document.getElementById('tab1-cnt').textContent = n;
+  showAlive();
+}
+
+// showAlive opens the Stage 2 table as soon as there is something for it.
+function showAlive() {
+  const alive = Object.values(entries).filter(e => e.status === 'ok').length;
+  document.getElementById('tab2-cnt').textContent = alive;
+  if (alive > 0) {
+    document.getElementById('sp-hint').style.display = 'none';
+    document.getElementById('sp-ctbl').style.display = '';
+    rebuildSpeedTable();
+  }
 }
 
 function onEntryUpdate(e) {
@@ -1105,8 +1161,7 @@ function onEntryUpdate(e) {
   // during the test without rebuilding on every single result.
   updateRow(e);
   scheduleResort();
-  updateSrcRowPingStats(e.src_idx);
-  updateGlobalStats();
+  statsSoon(e.src_idx);
 
   // Tab 2: if it just became PingOK — show the table and add the row
   if (e.status === 'ok') {
@@ -1116,34 +1171,41 @@ function onEntryUpdate(e) {
       hint.style.display = 'none';
       tbl.style.display  = '';
     }
-    // If Tab 2 is open — rebuild (or add the row)
-    if (currentTab === 2) {
-      rebuildSpeedTable();
-    }
+    // If Tab 2 is open — the row has to appear in it
+    if (currentTab === 2 && !document.getElementById('spr'+e.index)) speedTableSoon();
   }
 
   // Tab 2: update the speed row
   if (e.speed_status && e.speed_status !== '') {
     updateSpeedRow(e);
-    updateSpeedStats();
-    if (currentTab === 2) updateSp2SrcPanel();
   }
 }
 
+let _speedTableT = null;
+function speedTableSoon() {
+  if (!_speedTableT) _speedTableT = setTimeout(() => { _speedTableT = null; rebuildSpeedTable(); }, 200);
+}
+
 // ── Ping events ────────────────────────────────────────────────────────────
+// onPingReset: a new ping begins, the results of the last one are gone.
+function onPingReset() {
+  for (const e of Object.values(entries)) {
+    if (e.ping_err === 'parse error') continue;
+    e.status = 'pending'; e.delay = -1; e.ping_err = ''; e.exit_ip = '';
+  }
+  rebuildTable();
+  rebuildSpeedTable();
+  updateGlobalStats();
+  updateAllSrcPingStats();
+}
+
 function onPingStart(p) {
   pingRunning = true;
   const testable = (typeof p === 'object' ? p.testable : p) || 0;
   const parseFailed = (typeof p === 'object' ? p.parse_failed : 0) || 0;
-  document.getElementById('btn-ping').disabled      = true;
-  document.getElementById('btn-ping-stop').disabled = false;
-  document.getElementById('btn-export').disabled    = true;
-  document.getElementById('btn-speed').disabled     = true;
+  syncButtons();
   document.getElementById('ping-stat-row').classList.add('vis');
   document.getElementById('psr-total').textContent   = testable;
-  document.getElementById('psr-done').textContent    = '0';
-  document.getElementById('psr-alive').textContent   = '0';
-  document.getElementById('psr-rate').textContent    = '0%';
   document.getElementById('psr-stopped').style.display = 'none';
   const pfEl = document.getElementById('psr-invalid');
   if (parseFailed > 0) {
@@ -1155,8 +1217,8 @@ function onPingStart(p) {
   if (parseFailed > 0) {
     document.getElementById('prog-txt').textContent = 'Skipping ' + parseFailed + ' invalid configs…';
   }
-  setProg('prog-fill', 0, '');
   window._pingTestable = testable;
+  updateGlobalStats();
 }
 
 function onPingProgress(p) {
@@ -1172,10 +1234,8 @@ function onPingDone(p) {
   pingRunning = false;
   setProg('prog-fill', 100, 'green');
   setTimeout(() => setProg('prog-fill', 0, ''), 1500);
-  document.getElementById('btn-ping').disabled      = false;
-  document.getElementById('btn-ping-stop').disabled = true;
-  document.getElementById('btn-export').disabled    = false;
-  document.getElementById('btn-speed').disabled     = false;
+  window._pingTestable = 0; // the bar belongs to a ping that is running
+  syncButtons();
   rebuildTable();
   updatePingStats();         // single source — header + stat bar from entries[]
   updateAllSrcPingStats();
@@ -1197,22 +1257,13 @@ function onPingDone(p) {
   document.getElementById('prog-txt').textContent = txt;
   document.getElementById('psr-stopped').style.display = stopped ? '' : 'none';
 
-  // Tab2 badge + show the Stage 2 table with already-alive configs
-  const aliveCount = Object.values(entries).filter(e => e.status === 'ok').length;
-  document.getElementById('tab2-cnt').textContent = aliveCount;
-  if (aliveCount > 0) {
-    document.getElementById('sp-hint').style.display  = 'none';
-    document.getElementById('sp-ctbl').style.display  = '';
-    rebuildSpeedTable();
-  }
+  showAlive();
 }
 
 // ── Speed events ───────────────────────────────────────────────────────────
 function onSpeedStart(p) {
   speedRunning = true;
-  document.getElementById('btn-speed').disabled      = true;
-  document.getElementById('btn-speed-stop').disabled = false;
-  document.getElementById('btn-speed-exp').disabled  = true;
+  syncButtons();
   document.getElementById('sp-stat-row').classList.add('vis');
   document.getElementById('ssr-total').textContent = p.total;
   setProg('sp-prog-fill', 0, 'teal');
@@ -1227,7 +1278,6 @@ function onSpeedProgress(p) {
   document.getElementById('ssr-done').textContent    = p.done;
   document.getElementById('ssr-ok').textContent      = p.ok;
   document.getElementById('ssr-elapsed').textContent = fmtMs(p.elapsed);
-  updateSpeedStats();
   document.getElementById('sp-prog-txt').textContent =
     'Speed: '+p.done+'/'+p.total+' · '+fmtMs(p.elapsed);
 }
@@ -1236,14 +1286,12 @@ function onSpeedDone(p) {
   speedRunning = false;
   setProg('sp-prog-fill', 100, 'teal');
   setTimeout(() => setProg('sp-prog-fill', 0, ''), 1800);
-  document.getElementById('btn-speed').disabled      = false;
-  document.getElementById('btn-speed-stop').disabled = true;
-  document.getElementById('btn-speed-exp').disabled  = false;
+  syncButtons();
   updateSpeedStats();
   rebuildSpeedTable();
   updateSp2SrcPanel();
   document.getElementById('sp-prog-txt').textContent =
-    'Done · '+p.done+'/'+p.total+' · '+fmtMs(p.elapsed);
+    (p.stopped ? '⏹ Stopped · ' : 'Done · ')+p.done+'/'+p.total+' · '+fmtMs(p.elapsed);
   document.getElementById('tab2-cnt').textContent = p.ok;
 }
 
@@ -1674,7 +1722,7 @@ function buildRow(e, pos) {
   else if(e.status==='ok'){const d=e.delay;pc=d<120?'ok-f':d<350?'ok-s':'ok-sl';pt=d+'ms';}
   else if(e.status==='failed'){pc='fail';pt=e.ping_err||'timeout';}
   const net=(e.network||'tcp').toLowerCase().replace(/[^a-z]/g,'');
-  const sec=e.security||'none';
+  const sec=e.security||'none', secCls=sec.toLowerCase().replace(/[^a-z0-9]/g,'');
   const c=srcColor(e.src_idx||0);
   const repoShort=(e.src_repo||'?').split('/').slice(-2).join('/');
   const srcBadge='<span class="src-badge" title="'+x(e.src_repo||'')+'" style="color:'+c[0]+';background:'+c[1]+';border-color:'+c[2]+'" onclick="setSrcFilter('+e.src_idx+');event.stopPropagation()">'+x(repoShort)+'</span>';
@@ -1684,7 +1732,7 @@ function buildRow(e, pos) {
     '<td class="cname"><div class="nm" title="'+x(e.name||'')+'">'+x(e.name||'')+'</div></td>'+
     '<td class="chost"><div class="nh">'+x((e.host||'')+(e.port?':'+e.port:''))+'</div></td>'+
     '<td class="cnet" style="text-align:center"><span class="nb '+net+'">'+x(e.network||'tcp')+'</span></td>'+
-    '<td class="csec" style="text-align:center"><span class="sb '+sec+'" title="'+x(sec)+'">'+x(sec)+'</span></td>'+
+    '<td class="csec" style="text-align:center"><span class="sb '+secCls+'" title="'+x(sec)+'">'+x(sec)+'</span></td>'+
     '<td class="csrc">'+srcBadge+'</td>'+
     '<td class="cping" style="text-align:center"><span class="pill '+pc+'" title="'+x(pt)+'">'+x(pt)+'</span></td>';
   return tr;
@@ -1828,7 +1876,7 @@ function buildSpeedRow(e, pos) {
   tr.id = 'spr'+e.index;
 
   const net=(e.network||'tcp').toLowerCase().replace(/[^a-z]/g,'');
-  const sec=e.security||'none';
+  const sec=e.security||'none', secCls=sec.toLowerCase().replace(/[^a-z0-9]/g,'');
   const c=srcColor(e.src_idx||0);
   const repoShort=(e.src_repo||'?').split('/').slice(-2).join('/');
   const srcBadge='<span class="src-badge" title="'+x(e.src_repo||'')+'" style="color:'+c[0]+';background:'+c[1]+';border-color:'+c[2]+'" onclick="setSpSrcFilter('+e.src_idx+');event.stopPropagation()">'+x(repoShort)+'</span>';
@@ -1844,7 +1892,7 @@ function buildSpeedRow(e, pos) {
     '<td class="cname"><div class="nm" title="'+x(e.name||'')+'">'+x(e.name||'')+'</div></td>'+
     '<td class="chost"><div class="nh">'+x((e.host||'')+(e.port?':'+e.port:''))+'</div></td>'+
     '<td class="cnet" style="text-align:center"><span class="nb '+net+'">'+x(e.network||'tcp')+'</span></td>'+
-    '<td class="csec" style="text-align:center"><span class="sb '+sec+'" title="'+x(sec)+'">'+x(sec)+'</span></td>'+
+    '<td class="csec" style="text-align:center"><span class="sb '+secCls+'" title="'+x(sec)+'">'+x(sec)+'</span></td>'+
     '<td class="csrc">'+srcBadge+'</td>'+
     '<td class="csp-ping1">'+ping1+'</td>'+
     '<td class="csp-ping2">'+sp2Ping2Html(e)+'</td>'+
@@ -1885,11 +1933,21 @@ function sp2SpeedHtml(e) {
 }
 
 // ── Actions ────────────────────────────────────────────────────────────────
-function doPingAll()   { fetch('/api/ping/all',   {method:'POST'}).catch(console.error); }
-function doPingStop()  { fetch('/api/ping/stop',  {method:'POST'}).catch(console.error); document.getElementById('btn-ping-stop').disabled=true; }
-function doReload()    { fetch('/api/fetch', {method:'POST'}).then(r => { if (r && !r.ok) r.text().then(t => alert('Reload skipped — ' + t + '.')); }).catch(console.error); }
-function doSpeedAll()  { fetch('/api/speed/all',  {method:'POST'}).catch(console.error); }
-function doSpeedStop() { fetch('/api/speed/stop', {method:'POST'}).catch(console.error); document.getElementById('btn-speed-stop').disabled=true; }
+// post sends a request and shows what the collector answers when it refuses.
+// It gives back whether it was accepted.
+function post(url, body, refused) {
+  const req = { method: 'POST' };
+  if (body !== undefined) { req.headers = {'Content-Type':'application/json'}; req.body = JSON.stringify(body); }
+  return fetch(url, req)
+    .then(r => r.ok ? '' : r.text().then(t => t.trim() || ('error ' + r.status)))
+    .catch(() => 'the collector does not answer')
+    .then(why => { if (why) alert(refused + ' — ' + why); return !why; });
+}
+function doPingAll()   { post('/api/ping/all',  undefined, 'The ping test was not started'); }
+function doPingStop()  { document.getElementById('btn-ping-stop').disabled = true;  post('/api/ping/stop',  undefined, 'Not stopped').then(ok => { if (!ok) syncButtons(); }); }
+function doReload()    { post('/api/fetch',     undefined, 'Reload skipped'); }
+function doSpeedAll()  { post('/api/speed/all', undefined, 'The speed test was not started'); }
+function doSpeedStop() { document.getElementById('btn-speed-stop').disabled = true; post('/api/speed/stop', undefined, 'Not stopped').then(ok => { if (!ok) syncButtons(); }); }
 function doExportPing()  { window.open('/api/export/ping'); }
 function doExportSpeed() { window.open('/api/export/speed'); }
 
@@ -2303,9 +2361,8 @@ function currentSchedConfig() {
   };
 }
 function saveSchedule() {
-  if (schedLoading) return;
-  fetch('/api/schedule/save', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify(currentSchedConfig())}).catch(console.error);
+  if (schedLoading || !settingsLoaded) return;
+  post('/api/schedule/save', currentSchedConfig(), 'The Auto Run settings were not saved');
 }
 
 function toggleGhPatVisible(btn) {
@@ -2332,21 +2389,19 @@ function updateGhPreview() {
   }
 }
 
+// What the buttons look like afterwards comes with the events sched_running and
+// sched_stopped.
 function doSchedStart() {
-  fetch('/api/schedule/start', {
-    method: 'POST',
-    headers: {'Content-Type':'application/json'},
-    body: JSON.stringify(currentSchedConfig())
-  }).catch(console.error);
-  document.getElementById('btn-sched-start').disabled = true;
-  document.getElementById('btn-sched-stop').disabled  = false;
-  document.getElementById('sched-status-card').style.display = '';
-  setSchedDot('running');
+  if (!settingsLoaded) return;
+  const btn = document.getElementById('btn-sched-start');
+  btn.disabled = true;
+  post('/api/schedule/start', currentSchedConfig(), 'Auto Run was not started').then(ok => { if (!ok) btn.disabled = false; });
 }
 
 function doSchedStop() {
-  fetch('/api/schedule/stop', {method:'POST'}).catch(console.error);
-  document.getElementById('btn-sched-stop').disabled = true;
+  const btn = document.getElementById('btn-sched-stop');
+  btn.disabled = true;
+  post('/api/schedule/stop', undefined, 'Auto Run was not stopped').then(ok => { if (!ok) btn.disabled = false; });
 }
 
 function setSchedDot(state) {
@@ -2372,10 +2427,12 @@ function onSchedRunStart(p) {
 }
 
 const PHASE_LABELS = {
+  queue: '⏳ Waiting for the test that is running…',
   fetch: '↓ Fetching sources…',
   ping:  '⚡ Running Ping…',
   speed: '▶ Running Speed Test…',
   github:'📤 Publishing to GitHub…',
+  file:  '💾 Saving to files…',
   parallel_settling: '⏳ Waiting for interval…',
 };
 function onSchedPhase(p) {
@@ -2453,14 +2510,19 @@ function renderSchedLogs() {
     const p1rate = log.p1_total > 0 ? (log.p1_alive/log.p1_total*100).toFixed(1)+'%' : '—';
     const p2rate = log.p2_cand  > 0 ? (log.p2_ok/log.p2_cand*100).toFixed(1)+'%' : '—';
     let ghHtml = '';
+    if (log.stopped) {
+      ghHtml = '<div class="slog-stat"><span class="slog-k">stopped</span><span class="slog-v a">nothing was published or saved</span></div>';
+    }
     if (log.github_published > 0) {
       const filterStr = log.github_min_speed > 0
         ? ' (≥ '+log.github_min_speed.toFixed(1)+' MB/s)'
         : ' (all Ping OK)';
       ghHtml = '<div class="slog-stat"><span class="slog-k">GitHub</span><span class="slog-v" style="color:var(--green)">✓ '+log.github_published+' configs'+filterStr+'</span></div>';
-    } else if (log.github_err) {
-      ghHtml = '<div class="slog-stat"><span class="slog-k">GitHub</span><span class="slog-v r">✗ '+x(log.github_err.slice(0,80))+'</span></div>';
     }
+    const failedStat = (what, err) => '<div class="slog-stat"><span class="slog-k">'+what+'</span><span class="slog-v r" title="'+x(err)+'">✗ '+x(err.length > 80 ? err.slice(0,79)+'…' : err)+'</span></div>';
+    if (log.github_err) ghHtml += failedStat('GitHub', log.github_err);
+    if (log.file_saved > 0) ghHtml += '<div class="slog-stat"><span class="slog-k">Files</span><span class="slog-v" style="color:var(--green)">✓ '+log.file_saved+' configs</span></div>';
+    if (log.file_err) ghHtml += failedStat('Files', log.file_err);
     const snapAvail = log.snapshot_id && snapshotList.some(s => s.id === log.snapshot_id);
     const viewBtn = snapAvail
       ? '<button class="btn ghost" style="padding:2px 8px;margin-left:auto" onclick="openSnapshot('+log.snapshot_id+')" title="Open this run’s full results in a new tab">👁 View</button>'
@@ -2574,8 +2636,12 @@ function esc(s) {
 // ── Auto Run: testing settings + config sources ─────────────────────────────
 let sourcesList = [];
 
+// Nothing is saved before the settings have been read: the fields are empty
+// until then, and saving them would take the place of what is in the file.
+let settingsLoaded = false;
+
 function loadSettingsUI() {
-  fetch('/api/settings').then(r => r.json()).then(s => {
+  fetch('/api/settings').then(r => { if (!r.ok) throw new Error('error ' + r.status); return r.json(); }).then(s => {
     const set = (id,v) => { const el = document.getElementById(id); if (el && v !== undefined && v !== null) el.value = v; };
     set('set-ping-conc',      s.ping_concurrency);
     set('set-speed-conc',     s.speed_concurrency);
@@ -2587,7 +2653,7 @@ function loadSettingsUI() {
     set('set-speed-fallback', s.speed_test_url_fallback);
     set('set-gh-owner',       s.github_owner);
     set('set-gh-repo',        s.github_repo);
-    set('set-gh-pat',         s.github_pat);
+    showPatState(!!s.github_pat_set);
     set('set-snapshot-keep',  s.snapshot_keep);
     // GitHub publish targets (protocol → file). Backend always returns ≥1.
     ghTargets = Array.isArray(s.github_targets) && s.github_targets.length
@@ -2623,15 +2689,29 @@ function loadSettingsUI() {
     schedLoading = false;
     sourcesList = Array.isArray(s.sources) ? s.sources : [];
     renderSources();
-  }).catch(console.error);
+    settingsLoaded = true;
+  }).catch(err => alert('The settings were not read (' + err.message + '). Reload the page.'));
 }
 
-function saveTestingSettings() {
+// The token itself never comes to the page: only whether there is one.
+let patSet = false;
+function showPatState(on) {
+  patSet = on;
+  const el = document.getElementById('set-gh-pat');
+  el.value = '';
+  el.placeholder = on ? 'saved — type a new one to replace it' : 'not set';
+  document.getElementById('gh-pat-forget').style.display = on ? '' : 'none';
+}
+function forgetPat() {
+  if (confirm('Remove the saved GitHub token from the settings?')) saveTestingSettings(true);
+}
+
+function saveTestingSettings(forgetPat) {
+  if (!settingsLoaded) return;
   const num = id => { const v = parseInt(document.getElementById(id).value,10); return isNaN(v)?0:v; };
   const str = id => document.getElementById(id).value.trim();
-  fetch('/api/settings', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({
+  const pat = str('set-gh-pat');
+  post('/api/settings', {
       ping_concurrency:        num('set-ping-conc'),
       speed_concurrency:       num('set-speed-conc'),
       warmup_timeout_ms:       num('set-warmup-timeout'),
@@ -2642,13 +2722,15 @@ function saveTestingSettings() {
       speed_test_url_fallback: str('set-speed-fallback'),
       github_owner:            str('set-gh-owner'),
       github_repo:             str('set-gh-repo'),
-      github_pat:              str('set-gh-pat'),
+      github_pat:              pat,
+      github_pat_forget:       forgetPat === true,
       snapshot_keep:           num('set-snapshot-keep'),
       rename_enabled:          schedRename,
       enabled_protocols:       allProtocols.filter(p => protoEnabled[p]),
       github_targets:          targetsForSave(ghTargets),
-    })
-  }).catch(console.error);
+  }, 'The settings were not saved').then(ok => {
+    if (ok && (pat || forgetPat === true)) showPatState(forgetPat !== true);
+  });
   updateGhDest();
 }
 
@@ -2666,7 +2748,8 @@ function updateGhDest() {
 
 // ── Settings export / import ────────────────────────────────────────────────
 function exportSettings() {
-  fetch('/api/export').then(r => {
+  if (!confirm('The file will hold all the settings, the GitHub token too. Do not give it to anyone.')) return;
+  fetch('/api/export', { method: 'POST' }).then(r => {
     if (!r.ok) throw new Error('export failed: ' + r.status);
     return r.text();
   }).then(text => {
@@ -3088,19 +3171,14 @@ function toggleSource(i) {
 
 
 function saveSources() {
-  return fetch('/api/sources', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({ sources: sourcesList })
-  }).catch(console.error);
+  if (!settingsLoaded) return Promise.resolve(false);
+  return post('/api/sources', { sources: sourcesList }, 'The sources were not saved');
 }
 
 function applySourcesReload() {
   // Sources are saved regardless; the re-fetch is refused (409) while a test or
   // auto-run is in progress — they'll be picked up on the next run.
-  saveSources().then(() => fetch('/api/fetch', {method:'POST'})).then(r => {
-    if (r && !r.ok) r.text().then(t =>
-      alert('Sources saved. Reload skipped — ' + t + '.\nThey will apply on the next auto-run, or reload manually once it finishes.'));
-  }).catch(console.error);
+  saveSources().then(ok => ok && post('/api/fetch', undefined, 'The sources are saved and will be used by the next run. Reload skipped'));
 }
 
 // Virtual-scroll: re-render the visible window of each table on scroll/resize.

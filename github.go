@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha1"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
+	"net/url"
 	"strings"
+	"time"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -34,101 +40,142 @@ const (
 // githubAPI is the API's address; the tests put a server of their own here.
 var githubAPI = "https://api.github.com"
 
-// githubContentsURL builds the GitHub contents API URL for one file.
-func githubContentsURL(owner, repo, file string) string {
-	return githubAPI + "/repos/" + owner + "/" + repo + "/contents/" + strings.TrimLeft(file, "/")
+// githubTarget is where the files go: one branch of one repository.
+type githubTarget struct {
+	owner, repo, pat string
+	branch           string // "" = the repository's default one
 }
 
-// githubTargetBranch is the branch to publish to: githubBranch, or "" — the
-// repository's default branch — when the repository has no such branch. Any
-// other answer is an error: a guess could put the files on the wrong branch.
-func githubTargetBranch(owner, repo, pat string) (string, error) {
-	req, err := http.NewRequest("GET", githubAPI+"/repos/"+owner+"/"+repo+"/branches/"+githubBranch, nil)
-	if err != nil {
-		return "", err
+// githubError is an answer other than a good one.
+type githubError struct {
+	status int
+	text   string
+}
+
+func (e githubError) Error() string {
+	if e.text == "" {
+		return fmt.Sprintf("GitHub answered with status %d", e.status)
 	}
-	req.Header.Set("Authorization", "Bearer "+pat)
+	return fmt.Sprintf("GitHub answered with status %d: %s", e.status, e.text)
+}
+
+// githubStatus is the status of a githubError, 0 for any other error.
+func githubStatus(err error) int {
+	var e githubError
+	errors.As(err, &e)
+	return e.status
+}
+
+// call asks the API about the repository. path is what follows its name; the
+// answer is put into out (nil = not needed).
+func (g githubTarget) call(ctx context.Context, method, path string, body, out interface{}) error {
+	var send io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		send = bytes.NewReader(data)
+	}
+	// The limit is for a published list on a slow line; without one a request
+	// that gets no answer would hold Auto Run for good.
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	u := githubAPI + "/repos/" + url.PathEscape(g.owner) + "/" + url.PathEscape(g.repo) + "/" + path
+	req, err := http.NewRequestWithContext(ctx, method, u, send)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+g.pat)
 	req.Header.Set("Accept", "application/vnd.github+json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusOK:
-		return githubBranch, nil
-	case http.StatusNotFound:
+	answer, err := readAtMost(resp.Body, 8<<20)
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		var said struct{ Message string }
+		json.Unmarshal(answer, &said)
+		return githubError{resp.StatusCode, cut(said.Message, 200)}
+	}
+	if err != nil || out == nil {
+		return err
+	}
+	return json.Unmarshal(answer, out)
+}
+
+// findBranch picks the branch to publish to: githubBranch, or the repository's
+// default one when it has no such branch. Any other answer is an error: a guess
+// could put the files on the wrong branch.
+func (g *githubTarget) findBranch(ctx context.Context) error {
+	err := g.call(ctx, "GET", "branches/"+githubBranch, nil, nil)
+	switch {
+	case err == nil:
+		g.branch = githubBranch
+	case githubStatus(err) != http.StatusNotFound:
+		return fmt.Errorf("branch %s: %w", githubBranch, err)
+	}
+	return nil
+}
+
+// fileSHA is the hash of a file in the repository, "" when there is none.
+func (g githubTarget) fileSHA(ctx context.Context, path string) (string, error) {
+	if g.branch != "" {
+		path += "?ref=" + url.QueryEscape(g.branch)
+	}
+	var file struct{ SHA string }
+	err := g.call(ctx, "GET", path, nil, &file)
+	if githubStatus(err) == http.StatusNotFound {
 		return "", nil
 	}
-	return "", fmt.Errorf("GitHub branch %s: status %d", githubBranch, resp.StatusCode)
+	return file.SHA, err
 }
 
-// githubFileSHA returns the SHA of an existing repo file on branch (needed to
-// update it), or "" if it does not exist yet.
-func githubFileSHA(owner, repo, branch, file, pat string) (string, error) {
-	u := githubContentsURL(owner, repo, file)
-	if branch != "" {
-		u += "?ref=" + branch
+// put creates or updates one file. A file that says the same already is left as
+// it is: a commit for nothing would only be one more in the history.
+func (g githubTarget) put(ctx context.Context, file, text string, count int) error {
+	var parts []string
+	for _, p := range strings.Split(strings.ReplaceAll(file, `\`, "/"), "/") {
+		if p != "" {
+			parts = append(parts, url.PathEscape(p))
+		}
 	}
-	req, _ := http.NewRequest("GET", u, nil)
-	req.Header.Set("Authorization", "Bearer "+pat)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == 404 {
-		return "", nil // file does not exist — first upload
-	}
-	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("GitHub GET status %d", resp.StatusCode)
-	}
-	var result struct {
-		SHA string `json:"sha"`
-	}
-	if err = json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return "", err
-	}
-	return result.SHA, nil
-}
-
-// putGithubFile creates/updates one file on branch ("" = the default one) with
-// the given text.
-func putGithubFile(owner, repo, branch, file, pat, text string, count int) error {
-	sha, err := githubFileSHA(owner, repo, branch, file, pat)
-	if err != nil {
-		return fmt.Errorf("get SHA: %w", err)
-	}
+	path := "contents/" + strings.Join(parts, "/")
 	body := map[string]interface{}{
 		"message": fmt.Sprintf("auto: update %s (%d configs)", file, count),
 		"content": base64.StdEncoding.EncodeToString([]byte(text)),
 	}
-	if sha != "" {
-		body["sha"] = sha
+	if g.branch != "" {
+		body["branch"] = g.branch
 	}
-	if branch != "" {
-		body["branch"] = branch
-	}
-	bodyBytes, _ := json.Marshal(body)
-	req, _ := http.NewRequest("PUT", githubContentsURL(owner, repo, file), strings.NewReader(string(bodyBytes)))
-	req.Header.Set("Authorization", "Bearer "+pat)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("PUT: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 && resp.StatusCode != 201 {
-		b, _ := io.ReadAll(resp.Body)
-		msg := string(b)
-		if len(msg) > 200 {
-			msg = msg[:200]
+	for try := 0; ; try++ {
+		sha, err := g.fileSHA(ctx, path)
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("GitHub PUT status %d: %s", resp.StatusCode, msg)
+		if sha == gitBlobSHA(text) {
+			return nil
+		}
+		if sha != "" {
+			body["sha"] = sha
+		}
+		err = g.call(ctx, "PUT", path, body, nil)
+		// Somebody else's commit came in between: once more, on top of it.
+		if githubStatus(err) != http.StatusConflict || try > 0 {
+			return err
+		}
 	}
-	return nil
+}
+
+// gitBlobSHA is the hash git gives a file of this text.
+func gitBlobSHA(text string) string {
+	h := sha1.New()
+	fmt.Fprintf(h, "blob %d\x00%s", len(text), text)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // saveConfigsToFile writes each local target's protocol-filtered configs to its
@@ -147,7 +194,7 @@ func saveConfigsToFile(targets []PublishTarget, minSpeedMBps float64) (int, erro
 			errs = append(errs, path+": "+err.Error())
 			continue
 		}
-		if err := os.WriteFile(path, []byte(text), 0644); err != nil {
+		if err := replaceFile(path, []byte(text), 0644); err != nil {
 			errs = append(errs, path+": "+err.Error())
 			continue
 		}
@@ -161,13 +208,12 @@ func saveConfigsToFile(targets []PublishTarget, minSpeedMBps float64) (int, erro
 
 // publishToGithub uploads each GitHub target's protocol-filtered configs to its
 // file in owner/repo. Returns the total configs published and a combined error.
-func publishToGithub(minSpeedMBps float64) (int, error) {
-	owner, repo, pat := currentGithubOwner(), currentGithubRepo(), currentGithubPAT()
-	if owner == "" || repo == "" || pat == "" {
+func publishToGithub(ctx context.Context, minSpeedMBps float64) (int, error) {
+	to := githubTarget{owner: currentGithubOwner(), repo: currentGithubRepo(), pat: currentGithubPAT()}
+	if to.owner == "" || to.repo == "" || to.pat == "" {
 		return 0, fmt.Errorf("GitHub not configured (set owner/repo and PAT in Auto Run)")
 	}
-	branch, err := githubTargetBranch(owner, repo, pat)
-	if err != nil {
+	if err := to.findBranch(ctx); err != nil {
 		return 0, err
 	}
 	var total int
@@ -178,11 +224,10 @@ func publishToGithub(minSpeedMBps float64) (int, error) {
 			continue
 		}
 		text, count, err := renderTarget(t, minSpeedMBps)
-		if err != nil {
-			errs = append(errs, file+": "+err.Error())
-			continue
+		if err == nil {
+			err = to.put(ctx, file, text, count)
 		}
-		if err := putGithubFile(owner, repo, branch, file, pat, text, count); err != nil {
+		if err != nil {
 			errs = append(errs, file+": "+err.Error())
 			continue
 		}
@@ -193,5 +238,3 @@ func publishToGithub(minSpeedMBps float64) (int, error) {
 	}
 	return total, nil
 }
-
-// SchedConfig holds the automatic schedule settings.

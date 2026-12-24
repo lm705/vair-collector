@@ -2,35 +2,41 @@ package main
 
 import "net/http"
 
-// registerRoutes wires all HTTP endpoints onto http.DefaultServeMux.
-func registerRoutes() {
-	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+// webInterface is the page and its API. What changes something is asked for
+// with POST only: a GET is what a link or a picture on somebody's page can send.
+func webInterface() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write([]byte(indexHTML))
 	})
-	http.HandleFunc("/api/stream", handleSSE)
-	http.HandleFunc("/api/fetch", handleFetch)
-	http.HandleFunc("/api/ping/all", handlePingAll)
-	http.HandleFunc("/api/ping/stop", handlePingStop)
-	http.HandleFunc("/api/speed/all", handleSpeedAll)
-	http.HandleFunc("/api/speed/stop", handleSpeedStop)
-	http.HandleFunc("/api/export/ping", handleExportPing)
-	http.HandleFunc("/api/export/speed", handleExportSpeed)
-	http.HandleFunc("/api/schedule/start", handleScheduleStart)
-	http.HandleFunc("/api/schedule/save", handleScheduleSave)
-	http.HandleFunc("/api/schedule/stop", handleScheduleStop)
-	http.HandleFunc("/api/schedule/logs", handleScheduleLogs)
-	http.HandleFunc("/api/schedule/status", handleScheduleStatus)
-	http.HandleFunc("/api/rename-preview", handleRenamePreview)
-	http.HandleFunc("/api/settings", handleSettings)
-	http.HandleFunc("/api/sources", handleSources)
-	http.HandleFunc("/api/export", handleExport)
-	http.HandleFunc("/api/import", handleImport)
-	http.HandleFunc("/api/open-folder", handleOpenFolder)
-	http.HandleFunc("/api/geodb", handleGeoDB)
-	http.HandleFunc("/api/pick-file", handlePickFile)
-	http.HandleFunc("/api/read-source-file", handleReadSourceFile)
-	http.HandleFunc("/api/engine", handleEngine)
-	http.HandleFunc("/api/snapshot/data", handleSnapshotData)
-	http.HandleFunc("/api/snapshot/rename-preview", handleSnapshotRenamePreview)
+	for pattern, h := range map[string]http.HandlerFunc{
+		"GET /api/stream":                  handleSSE,
+		"POST /api/fetch":                  handleFetch,
+		"POST /api/ping/all":               handlePingAll,
+		"POST /api/ping/stop":              handleTestStop,
+		"POST /api/speed/all":              handleSpeedAll,
+		"POST /api/speed/stop":             handleTestStop,
+		"GET /api/export/ping":             handleExportPing,
+		"GET /api/export/speed":            handleExportSpeed,
+		"POST /api/schedule/start":         handleScheduleStart,
+		"POST /api/schedule/save":          handleScheduleSave,
+		"POST /api/schedule/stop":          handleScheduleStop,
+		"GET /api/rename-preview":          handleRenamePreview,
+		"GET /api/settings":                handleSettings,
+		"POST /api/settings":               handleSettingsSave,
+		"POST /api/sources":                handleSources,
+		"POST /api/export":                 handleExport,
+		"POST /api/import":                 handleImport,
+		"POST /api/open-folder":            handleOpenFolder,
+		"POST /api/geodb":                  handleGeoDB,
+		"POST /api/pick-file":              handlePickFile,
+		"POST /api/read-source-file":       handleReadSourceFile,
+		"POST /api/engine":                 handleEngine,
+		"GET /api/snapshot/data":           handleSnapshotData,
+		"GET /api/snapshot/rename-preview": handleSnapshotRenamePreview,
+	} {
+		mux.HandleFunc(pattern, h)
+	}
+	return guarded(mux)
 }

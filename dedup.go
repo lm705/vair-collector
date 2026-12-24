@@ -67,7 +67,7 @@ func normALPN(s string) string {
 // normPin writes a certificate pin one way: "AB:CD:…" and "abcd…" are one
 // certificate.
 func normPin(pin string) string {
-	return strings.ToLower(strings.NewReplacer(":", "", " ", "").Replace(pin))
+	return strings.ToLower(strings.NewReplacer(":", "", "-", "", " ", "").Replace(pin))
 }
 
 // speedKey is Hysteria2's bandwidth, when a link gives it: another speed is
@@ -203,7 +203,7 @@ func canonicalKeyNode(n *Node) string {
 		p := n.Hysteria2
 		return f("hysteria2", host, port, p.Password,
 			lc(p.SNI), normALPN(p.ALPN), lc(p.ObfsType), p.ObfsPassword,
-			normPin(p.PinSHA256), boolKey(p.Insecure)) + hopKey(p.Ports) + speedKey(p.UpMbps, p.DownMbps)
+			p.PinSHA256, boolKey(p.Insecure), p.ECH) + hopKey(p.Ports) + speedKey(p.UpMbps, p.DownMbps)
 
 	case n.Hysteria != nil:
 		p := n.Hysteria

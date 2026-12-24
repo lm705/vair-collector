@@ -1,9 +1,6 @@
 package main
 
-import (
-	"sync"
-	"time"
-)
+import "sync"
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -89,93 +86,49 @@ func (e *ConfigEntry) snap() ConfigEntry {
 	return *e
 }
 
-type SSEEvent struct {
-	Type    string      `json:"type"`
-	Payload interface{} `json:"payload"`
+// change updates a row and shows it on the open pages.
+func (e *ConfigEntry) change(f func(e *ConfigEntry)) {
+	e.mu.Lock()
+	f(e)
+	now := *e
+	e.mu.Unlock()
+	app.broadcast(SSEEvent{Type: "entry_update", Payload: now})
 }
 
 type AppState struct {
-	mu           sync.RWMutex
-	sources      []*SourceEntry
-	entries      []*ConfigEntry
-	xrayBin      string
-	singboxBin   string // optional; enables Hysteria2 / TUIC (and plugin-SS)
-	clients      map[chan SSEEvent]struct{}
-	clientMu     sync.Mutex
-	pingRunning  int32
-	pingStop     int32 // 1 = ping stop requested
-	fetchRunning int32
-	speedRunning int32
-	speedStop    int32 // 1 = speed-test stop requested
-	// cancelMu guards pingCancel/speedCancel — channels closed on Stop
-	// to abort a test instantly (mid-flight), not only between configs.
-	cancelMu     sync.Mutex
-	pingCancel   chan struct{}
-	speedCancel  chan struct{}
-	schedRunning int32
-	schedStop    int32 // 1 = auto-run stop requested
-	schedLogs    []SchedRunLog
-	schedMu      sync.Mutex
-	startedAt    time.Time
+	mu sync.RWMutex
+	// The entries behind the pointers change under their own lock; a source is
+	// replaced, never changed.
+	sources []*SourceEntry
+	entries []*ConfigEntry
+
+	xrayBin    string
+	singboxBin string // optional; enables Hysteria2 / TUIC (and plugin-SS)
+
+	events eventHub
+
+	schedMu   sync.Mutex
+	schedLogs []SchedRunLog
 }
 
 var app = &AppState{
-	clients: make(map[chan SSEEvent]struct{}),
+	events: eventHub{pages: map[*eventQueue]struct{}{}, now: map[string]SSEEvent{}},
 }
 
-func (a *AppState) broadcast(ev SSEEvent) {
-	a.clientMu.Lock()
-	defer a.clientMu.Unlock()
-	for ch := range a.clients {
-		select {
-		case ch <- ev:
-		default:
-		}
+func (a *AppState) broadcast(ev SSEEvent) { a.events.send(ev) }
+
+// results is the current list and its sources.
+func (a *AppState) results() ([]*ConfigEntry, []*SourceEntry) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return append([]*ConfigEntry(nil), a.entries...), append([]*SourceEntry(nil), a.sources...)
+}
+
+// snaps are copies of the entries as they are now.
+func snaps(ents []*ConfigEntry) []ConfigEntry {
+	out := make([]ConfigEntry, len(ents))
+	for i, e := range ents {
+		out[i] = e.snap()
 	}
-}
-
-func (a *AppState) addClient(ch chan SSEEvent) {
-	a.clientMu.Lock()
-	a.clients[ch] = struct{}{}
-	a.clientMu.Unlock()
-}
-func (a *AppState) removeClient(ch chan SSEEvent) {
-	a.clientMu.Lock()
-	delete(a.clients, ch)
-	a.clientMu.Unlock()
-}
-
-// resetPingCancel creates a fresh cancel channel for a new ping run and returns
-// it. Closing this channel (via signalPingStop) aborts in-flight ping requests.
-func (a *AppState) resetPingCancel() <-chan struct{} {
-	a.cancelMu.Lock()
-	defer a.cancelMu.Unlock()
-	a.pingCancel = make(chan struct{})
-	return a.pingCancel
-}
-
-// signalPingStop closes the current ping cancel channel exactly once.
-func (a *AppState) signalPingStop() {
-	a.cancelMu.Lock()
-	defer a.cancelMu.Unlock()
-	if a.pingCancel != nil {
-		close(a.pingCancel)
-		a.pingCancel = nil
-	}
-}
-
-func (a *AppState) resetSpeedCancel() <-chan struct{} {
-	a.cancelMu.Lock()
-	defer a.cancelMu.Unlock()
-	a.speedCancel = make(chan struct{})
-	return a.speedCancel
-}
-
-func (a *AppState) signalSpeedStop() {
-	a.cancelMu.Lock()
-	defer a.cancelMu.Unlock()
-	if a.speedCancel != nil {
-		close(a.speedCancel)
-		a.speedCancel = nil
-	}
+	return out
 }

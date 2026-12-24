@@ -11,20 +11,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
-// measurePing / measureSpeed — synchronized with Vair (vair/testing.go).
-// Timings/timeouts/URLs come from settings (settings.go); cancellation via cancel.
+// measurePing / measureSpeed — synchronized with Vair (vair/core/testing.go).
+// Timings/timeouts/URLs come from settings (settings.go); ctx ends a test at once.
 // ─────────────────────────────────────────────────────────────────────────────
-
-// errPingCancelled / errSpeedCancelled are returned when the bulk run is cancelled
-// (Stop/Reload): runners leave the row as-is instead of marking it failed.
-var errPingCancelled = errors.New("ping cancelled")
-var errSpeedCancelled = errors.New("speed test cancelled")
 
 // testFileError is a speed test that ended because the test file's server
 // answered with an HTTP error. The answer came back through the tunnel, so the
@@ -64,112 +58,52 @@ func speedTestBudget() time.Duration {
 	return startupTimeout + currentWarmupTimeout() + currentPingTimeout()*time.Duration(pingRounds) + currentSpeedDuration() + 15*time.Second
 }
 
+// stayPut keeps a client from following a redirect: the answer itself is the
+// round trip.
+func stayPut(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 // measurePing does a warm-up request, then pingRounds measurements and returns
-// the best (minimum) round-trip in ms. cancel (nil for single calls)
-// lets a test be aborted instantly — it is checked between requests and
-// attached to each request's context.
-func measurePing(tr *http.Transport, cancel <-chan struct{}) (int64, error) {
-	url := currentPingURL()
-	pt := currentPingTimeout()
-	cancelled := func() bool {
-		if cancel == nil {
-			return false
-		}
-		select {
-		case <-cancel:
-			return true
-		default:
-			return false
-		}
-	}
-	// reqCtx returns a request whose context is cancelled on timeout OR on
-	// cancel being closed. The watcher goroutine exits when the request is done
-	// (done closed), so it never leaks.
-	reqCtx := func(timeout time.Duration) (*http.Request, context.CancelFunc, chan struct{}) {
-		ctx, cf := context.WithTimeout(context.Background(), timeout)
-		done := make(chan struct{})
-		if cancel != nil {
-			go func() {
-				select {
-				case <-cancel:
-					cf()
-				case <-done:
-				}
-			}()
-		}
-		req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
-		return req, cf, done
-	}
-
-	// A bad stored URL would make NewRequest return a nil request — a crash in
-	// the middle of a bulk run. Say it instead.
-	if _, err := http.NewRequest("GET", url, nil); err != nil {
-		return -1, fmt.Errorf("ping URL: %w", err)
-	}
-	if cancelled() {
-		return -1, errPingCancelled
-	}
-	noRedir := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	wc := &http.Client{Transport: tr, CheckRedirect: noRedir}
-	wreq, wcf, wdone := reqCtx(currentWarmupTimeout())
-	w, err := wc.Do(wreq)
-	close(wdone)
-	wcf()
-	if err != nil {
-		if cancelled() {
-			return -1, errPingCancelled
-		}
-		return -1, fmt.Errorf("warmup: %w", err)
-	}
-	io.Copy(io.Discard, w.Body)
-	w.Body.Close()
-	if err := pingAnswerRefused(w.StatusCode); err != nil {
-		return -1, fmt.Errorf("warmup: %w", err)
-	}
-
-	mc := &http.Client{Transport: tr, CheckRedirect: noRedir}
-	var best int64 = -1
-	var lastErr error
-	for i := 0; i < pingRounds; i++ {
-		if cancelled() {
-			return -1, errPingCancelled
+// the best (minimum) round-trip in ms, never less than 1.
+func measurePing(ctx context.Context, tr *http.Transport) (int64, error) {
+	url, client := currentPingURL(), &http.Client{Transport: tr, CheckRedirect: stayPut}
+	ask := func(limit time.Duration) (int64, error) {
+		ctx, cancel := context.WithTimeout(ctx, limit)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+		if err != nil {
+			return 0, fmt.Errorf("ping URL: %w", err)
 		}
 		start := time.Now()
-		mreq, mcf, mdone := reqCtx(pt)
-		resp, e := mc.Do(mreq)
-		if e != nil {
-			close(mdone)
-			mcf()
-			if cancelled() {
-				return -1, errPingCancelled
-			}
-			lastErr = e
-			if best > 0 {
-				break
-			}
-			continue
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, err
 		}
 		ms := time.Since(start).Milliseconds()
-		io.Copy(io.Discard, resp.Body)
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20)) // read out so that the connection serves the next round
 		resp.Body.Close()
-		close(mdone)
-		mcf()
-		if e := pingAnswerRefused(resp.StatusCode); e != nil {
-			lastErr = e
-			if best > 0 {
-				break
+		return max(ms, 1), pingAnswerRefused(resp.StatusCode)
+	}
+	if _, err := ask(currentWarmupTimeout()); err != nil {
+		return -1, fmt.Errorf("warmup: %w", err)
+	}
+	best, last := int64(-1), error(nil)
+	for range pingRounds {
+		ms, err := ask(currentPingTimeout())
+		switch {
+		case ctx.Err() != nil:
+			return -1, ctx.Err()
+		case err == nil:
+			if best < 0 || ms < best {
+				best = ms
 			}
-			continue
-		}
-		if best < 0 || ms < best {
-			best = ms
+		case best > 0:
+			return best, nil // measured already: the rounds left would only be waited out
+		default:
+			last = err
 		}
 	}
 	if best < 0 {
-		if lastErr != nil {
-			return -1, lastErr
-		}
-		return -1, fmt.Errorf("all measurements failed")
+		return -1, last
 	}
 	return best, nil
 }
@@ -205,40 +139,35 @@ func withCacheBuster(u string) string {
 	return u + sep + "vcb=" + strconv.FormatInt(time.Now().UnixNano(), 10)
 }
 
-// measureSpeed runs one speed test with an optional fallback to a second
-// URL ONLY on HTTP 429 from the primary. Each attempt is its own
-// time-bounded request, so the fallback can't drag out the test.
-func measureSpeed(tr *http.Transport, onProgress func(float64), cancel <-chan struct{}) (float64, error) {
-	primary := currentSpeedURL()
-	mbps, err := measureSpeedOne(tr, primary, onProgress, cancel)
-	if err == nil {
-		return mbps, nil
-	}
-	// Retry only on an answer from the test file's server that it is rate
-	// limited. Connect errors, slow responses and cancellation are about the
-	// configuration, not the file.
-	if testFileStatus(err) != 429 {
+// measureSpeed downloads the test file and returns MB/s, telling live what it
+// is so far. The second URL is tried once, ONLY on HTTP 429 from the first: a
+// failed connection and a slow answer are about the configuration, not the file.
+func measureSpeed(ctx context.Context, tr *http.Transport, live func(float64)) (float64, error) {
+	first := currentSpeedURL()
+	mbps, err := timedDownload(ctx, tr, first, live)
+	if testFileStatus(err) != http.StatusTooManyRequests {
 		return mbps, err
 	}
-	fb := currentSpeedFallbackURL()
-	if fb == "" || fb == primary {
+	second := currentSpeedFallbackURL()
+	if second == "" || second == first {
 		return mbps, err
 	}
-	return measureSpeedOne(tr, fb, onProgress, cancel)
+	return timedDownload(ctx, tr, second, live)
 }
 
-// measureSpeedOne is a single attempt: one HTTP request bounded by Client.Timeout,
-// the body is always closed via defer.
-func measureSpeedOne(tr *http.Transport, urlStr string, onProgress func(float64), cancel <-chan struct{}) (float64, error) {
-	sd := currentSpeedDuration()
-	sc := &http.Client{Transport: tr, Timeout: sd + 5*time.Second}
-	req, err := http.NewRequest("GET", withCacheBuster(urlStr), nil)
+// timedDownload reads one file for the length the settings give and returns
+// MB/s. It ends with ctx, or five seconds after its time at the latest.
+func timedDownload(ctx context.Context, tr *http.Transport, url string, live func(float64)) (float64, error) {
+	window := currentSpeedDuration()
+	limited, cancel := context.WithTimeout(ctx, window+5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(limited, "GET", withCacheBuster(url), nil)
 	if err != nil {
 		return 0, err
 	}
 	req.Header.Set("User-Agent", speedUserAgent)
 	req.Header.Set("Cache-Control", "no-cache")
-	resp, err := sc.Do(req)
+	resp, err := (&http.Client{Transport: tr}).Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("connect: %w", err)
 	}
@@ -249,57 +178,36 @@ func measureSpeedOne(tr *http.Transport, urlStr string, onProgress func(float64)
 	buf := make([]byte, 64*1024)
 	var total int64
 	start := time.Now()
-	deadline := start.Add(sd)
-	lastReport := start
-	for time.Now().Before(deadline) {
-		if cancel != nil {
-			select {
-			case <-cancel:
-				return 0, errSpeedCancelled
-			default:
-			}
+	rate := func(now time.Time) float64 {
+		// A burst over a fast local hop can end within a millisecond.
+		return round2(float64(total) / max(now.Sub(start).Seconds(), 0.001) / bytesPerMB)
+	}
+	for told := start; time.Since(start) < window; {
+		n, err := resp.Body.Read(buf)
+		total += int64(n)
+		if now := time.Now(); live != nil && total > 0 && now.Sub(told) >= 400*time.Millisecond {
+			live(rate(now))
+			told = now
 		}
-		n, rerr := resp.Body.Read(buf)
-		if n > 0 {
-			total += int64(n)
-		}
-		now := time.Now()
-		if onProgress != nil && now.Sub(lastReport) >= 400*time.Millisecond && total > 0 {
-			onProgress(round2(float64(total) / now.Sub(start).Seconds() / bytesPerMB))
-			lastReport = now
-		}
-		if rerr != nil {
+		if err != nil {
 			break
 		}
 	}
-	elapsed := time.Since(start)
-	if total == 0 {
-		return 0, fmt.Errorf("no data received")
-	}
-	if total < minSpeedBytes {
+	mbps := rate(time.Now())
+	switch {
+	case ctx.Err() != nil:
+		return 0, ctx.Err()
+	case total == 0:
+		return 0, errors.New("no data received")
+	case total < minSpeedBytes:
 		return 0, fmt.Errorf("tiny response (%d B) — proxy relay closed early", total)
 	}
-	secs := elapsed.Seconds()
-	if secs < 0.001 {
-		secs = 0.001
-	}
-	return round2(float64(total) / secs / bytesPerMB), nil
+	return mbps, nil
 }
 
 // checkExitIP determines the real exit IP through the engine's transport.
-// Queries an external service and returns the IP string or "". A closed cancel
-// (Stop, a new run) ends the request at once: four services at 5 s each held a
-// stopped run for up to 20 s.
-func checkExitIP(tr *http.Transport, cancel <-chan struct{}) string {
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
-	go func() {
-		select {
-		case <-cancel: // nil never fires
-			stop()
-		case <-ctx.Done():
-		}
-	}()
+// Queries an external service and returns the IP string or "".
+func checkExitIP(ctx context.Context, tr *http.Transport) string {
 	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 	// Try several services (one success is enough)
 	urls := []string{
@@ -348,390 +256,214 @@ func cleanPingErr(e error) string {
 // testPanicked logs a test that stopped on a fault in the program rather than
 // in the configuration.
 func testPanicked(entry *ConfigEntry, what string, r interface{}) {
-	fmt.Printf("⚠  %s %s: the test stopped on an internal error: %v\n", what, entry.snap().Name, r)
+	fmt.Printf("⚠  %s %s: the test stopped on an internal error: %v\n", what, entry.Name, r)
 }
 
-func runPingForEntry(entry *ConfigEntry, cancel <-chan struct{}) {
+func runPingForEntry(ctx context.Context, entry *ConfigEntry) {
+	failed := func(why string) {
+		entry.change(func(e *ConfigEntry) { e.Status, e.Delay, e.PingErr = PingFailed, -1, why })
+	}
 	// A fault inside one test ends that test, not the program: these run on
 	// their own goroutines, where an unrecovered panic takes the whole process.
 	defer func() {
 		if r := recover(); r != nil {
 			testPanicked(entry, "ping", r)
-			entry.mu.Lock()
-			entry.Status, entry.Delay, entry.PingErr = PingFailed, -1, "internal error"
-			entry.mu.Unlock()
+			failed("internal error")
 		}
 	}()
+	entry.change(func(e *ConfigEntry) { e.Status = PingTesting })
 	n, err := parseNode(entry.Raw)
 	if err != nil {
-		entry.mu.Lock()
-		entry.Status = PingFailed
-		entry.PingErr = err.Error()
-		entry.mu.Unlock()
+		failed(err.Error())
 		return
 	}
-	entry.mu.Lock()
-	entry.Protocol = string(n.Kind)
-	entry.mu.Unlock()
 	if reason := nodeUnsupportedReason(n); reason != "" {
-		entry.mu.Lock()
-		entry.Status = PingFailed
-		entry.Delay = -1
-		entry.PingErr = reason
-		entry.mu.Unlock()
+		failed(reason)
 		return
 	}
-	if err = withEngine(n, pingTestBudget(), func(tr *http.Transport) error {
-		delay, e := measurePing(tr, cancel)
-		if e != nil && errors.Is(e, errPingCancelled) {
-			// Cancelled (Stop/Reload) — leave the row pending, don't mark it failed.
-			entry.mu.Lock()
-			entry.Status = PingPending
-			entry.Delay = -1
-			entry.PingErr = ""
-			entry.mu.Unlock()
-			return nil
+	err = withEngine(ctx, n, pingTestBudget(), func(ctx context.Context, tr *http.Transport) error {
+		delay, err := measurePing(ctx, tr)
+		if err != nil {
+			return pingError{err}
 		}
-		entry.mu.Lock()
-		if e != nil || delay < 0 {
-			entry.Status = PingFailed
-			entry.Delay = -1
-			entry.PingErr = cleanPingErr(e)
-			entry.mu.Unlock()
-			return nil
-		}
-		entry.Status = PingOK
-		entry.Delay = delay
-		entry.PingErr = ""
-		entry.mu.Unlock()
-
-		// Ping succeeded — determine the exit IP (while xray is still running)
-		if exitIP := checkExitIP(tr, cancel); exitIP != "" {
-			entry.mu.Lock()
-			entry.ExitIP = exitIP
-			entry.mu.Unlock()
+		entry.change(func(e *ConfigEntry) { e.Status, e.Delay, e.PingErr = PingOK, delay, "" })
+		// The engine still runs: the exit address, while it does.
+		if ip := checkExitIP(ctx, tr); ip != "" {
+			entry.change(func(e *ConfigEntry) { e.ExitIP = ip })
 		}
 		return nil
-	}); err != nil {
-		entry.mu.Lock()
-		entry.Status = PingFailed
-		entry.Delay = -1
-		entry.PingErr = shortErr(err.Error())
-		entry.mu.Unlock()
+	})
+	switch {
+	case err == nil:
+	case ctx.Err() != nil: // stopped: not tested, rather than failed
+		entry.change(func(e *ConfigEntry) { e.Status, e.Delay, e.PingErr = PingPending, -1, "" })
+	default:
+		failed(testErrText(err))
 	}
 }
 
-func runPingAll() {
-	if !atomic.CompareAndSwapInt32(&app.pingRunning, 0, 1) {
-		return
+// pingError is a test that got as far as the server; any other error of
+// withEngine is about the engine.
+type pingError struct{ error }
+
+func (e pingError) Unwrap() error { return e.error }
+
+func testErrText(err error) string {
+	var p pingError
+	if errors.As(err, &p) {
+		return cleanPingErr(p.error)
 	}
-	defer atomic.StoreInt32(&app.pingRunning, 0)
-	atomic.StoreInt32(&app.pingStop, 0) // reset the stop flag
-	cancel := app.resetPingCancel()
+	return shortErr(err.Error())
+}
 
-	app.mu.RLock()
-	allEntries := make([]*ConfigEntry, len(app.entries))
-	copy(allEntries, app.entries)
-	app.mu.RUnlock()
-
-	// Reset status only for valid configs
-	for _, e := range allEntries {
+// runPingAll pings the whole list; the configs that could not be read are left
+// out and not counted.
+func runPingAll(ctx context.Context) {
+	all, _ := app.results()
+	var testable []*ConfigEntry
+	for _, e := range all {
 		e.mu.Lock()
 		if e.PingErr != "parse error" {
-			e.Status = PingPending
-			e.Delay = -1
-			e.PingErr = ""
-			e.ExitIP = "" // the last run's: this one may not find it out
+			// The last run's results: this one may not find them out.
+			e.Status, e.Delay, e.PingErr, e.ExitIP = PingPending, -1, "", ""
+			testable = append(testable, e)
 		}
 		e.mu.Unlock()
 	}
+	unread := len(all) - len(testable)
+	app.broadcast(SSEEvent{Type: "ping_reset"})
+	app.broadcast(SSEEvent{Type: "ping_start", Payload: map[string]interface{}{
+		"testable": len(testable), "parse_failed": unread, "total": len(all),
+	}})
 
-	// Split: invalid (parse error) configs aren't tested and aren't counted in progress
-	var testable []*ConfigEntry
-	parseFailedCount := 0
-	for _, e := range allEntries {
-		if e.PingErr == "parse error" {
-			parseFailedCount++
-		} else {
-			testable = append(testable, e)
+	var done, alive atomic.Int64
+	start := time.Now()
+	counts := func() map[string]interface{} {
+		return map[string]interface{}{
+			"done": done.Load(), "total": len(testable), "alive": alive.Load(),
+			"elapsed": time.Since(start).Milliseconds(),
 		}
 	}
+	forEach(ctx, testable, currentPingConcurrency(), func(e *ConfigEntry) {
+		runPingForEntry(ctx, e)
+		switch e.snap().Status {
+		case PingOK:
+			alive.Add(1)
+			done.Add(1)
+		case PingFailed:
+			done.Add(1)
+		}
+		app.broadcast(SSEEvent{Type: "ping_progress", Payload: counts()})
+	})
 
-	app.broadcast(SSEEvent{Type: "ping_start", Payload: map[string]interface{}{
-		"testable":     len(testable),
-		"parse_failed": parseFailedCount,
-		"total":        len(allEntries),
-	}})
-
-	sem := make(chan struct{}, currentPingConcurrency())
-	var wg sync.WaitGroup
-	var done, alive int64
-	start := time.Now()
-
-	for _, ent := range testable {
-		wg.Add(1)
-		go func(e *ConfigEntry) {
-			defer wg.Done()
-			sem <- struct{}{} // wait for a free slot
-			defer func() { <-sem }()
-
-			// Check the stop flag AFTER acquiring the semaphore slot.
-			// This is where it must happen: by the time the loop starts all
-			// goroutines are already created (go is non-blocking), so the
-			// only place to stop them is after
-			// they got their go-ahead through the semaphore.
-			if atomic.LoadInt32(&app.pingStop) == 1 {
-				// Don't test, just update the progress counters
-				n := atomic.AddInt64(&done, 1)
-				app.broadcast(SSEEvent{Type: "ping_progress", Payload: map[string]interface{}{
-					"done":    n,
-					"total":   int64(len(testable)),
-					"alive":   atomic.LoadInt64(&alive),
-					"elapsed": time.Since(start).Milliseconds(),
-				}})
-				return
-			}
-
-			e.mu.Lock()
-			e.Status = PingTesting
-			e.mu.Unlock()
-			app.broadcast(SSEEvent{Type: "entry_update", Payload: e.snap()})
-
-			runPingForEntry(e, cancel)
-			n := atomic.AddInt64(&done, 1)
-			if e.Status == PingOK {
-				atomic.AddInt64(&alive, 1)
-			}
-			app.broadcast(SSEEvent{Type: "entry_update", Payload: e.snap()})
-			app.broadcast(SSEEvent{Type: "ping_progress", Payload: map[string]interface{}{
-				"done":    n,
-				"total":   int64(len(testable)),
-				"alive":   atomic.LoadInt64(&alive),
-				"elapsed": time.Since(start).Milliseconds(),
-			}})
-		}(ent)
-	}
-
-	wg.Wait()
-
-	stopped := atomic.LoadInt32(&app.pingStop) == 1
-	app.broadcast(SSEEvent{Type: "ping_done", Payload: map[string]interface{}{
-		"testable":     int64(len(testable)),
-		"done":         atomic.LoadInt64(&done),
-		"alive":        atomic.LoadInt64(&alive),
-		"elapsed":      time.Since(start).Milliseconds(),
-		"stopped":      stopped,
-		"parse_failed": parseFailedCount,
-	}})
+	end := counts()
+	end["testable"], end["parse_failed"], end["stopped"] = len(testable), unread, ctx.Err() != nil
+	app.broadcast(SSEEvent{Type: "ping_done", Payload: end})
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Stage 2: Speed (re-ping + speed measurement in one xray session)
 // ─────────────────────────────────────────────────────────────────────────────
 
-func runSpeedForEntry(entry *ConfigEntry, cancel <-chan struct{}) {
+func runSpeedForEntry(ctx context.Context, entry *ConfigEntry) {
+	end := func(st SpeedStatus, why string) {
+		entry.change(func(e *ConfigEntry) { e.SpeedStatus, e.SpeedMBps, e.SpeedLive, e.SpeedErr = st, 0, 0, why })
+	}
 	defer func() { // see runPingForEntry
 		if r := recover(); r != nil {
 			testPanicked(entry, "speed", r)
-			entry.mu.Lock()
-			entry.SpeedStatus, entry.SpeedMBps, entry.SpeedLive, entry.SpeedErr = SpeedFailed, 0, 0, "internal error"
-			entry.mu.Unlock()
+			end(SpeedFailed, "internal error")
 		}
 	}()
+	entry.change(func(e *ConfigEntry) { e.SpeedStatus = SpeedReping })
 	n, err := parseNode(entry.Raw)
 	if err != nil {
-		entry.mu.Lock()
-		entry.SpeedStatus = SpeedFailed
-		entry.SpeedErr = "parse error"
-		entry.mu.Unlock()
+		end(SpeedFailed, "parse error")
 		return
 	}
-	entry.mu.Lock()
-	entry.Protocol = string(n.Kind)
-	entry.mu.Unlock()
 	if reason := nodeUnsupportedReason(n); reason != "" {
-		entry.mu.Lock()
-		entry.SpeedStatus = SpeedFailed
-		entry.SpeedErr = reason
-		entry.mu.Unlock()
+		end(SpeedFailed, reason)
 		return
 	}
-
-	err = withEngine(n, speedTestBudget(), func(tr *http.Transport) error {
+	err = withEngine(ctx, n, speedTestBudget(), func(ctx context.Context, tr *http.Transport) error {
 		// Re-ping (warms up the tunnel AND gives a fresh delay)
-		delay, pingErr := measurePing(tr, cancel)
-		if pingErr != nil && errors.Is(pingErr, errPingCancelled) {
-			// Cancelled — leave the row in its current (reping) state.
-			return nil
+		delay, err := measurePing(ctx, tr)
+		if err != nil {
+			return pingError{err}
 		}
-		entry.mu.Lock()
-		if pingErr != nil || delay < 0 {
-			entry.SpeedStatus = SpeedSkipped
-			entry.SpeedDelay = -1
-			entry.SpeedMBps = 0
-			entry.SpeedErr = "ping: " + cleanPingErr(pingErr)
-			entry.mu.Unlock()
-			app.broadcast(SSEEvent{Type: "entry_update", Payload: entry.snap()})
-			return nil
+		entry.change(func(e *ConfigEntry) { e.SpeedStatus, e.SpeedDelay = SpeedTesting, delay })
+		mbps, err := measureSpeed(ctx, tr, func(live float64) {
+			entry.change(func(e *ConfigEntry) { e.SpeedLive = live })
+		})
+		if err != nil {
+			return err
 		}
-		entry.SpeedDelay = delay
-		entry.SpeedStatus = SpeedTesting
-		entry.SpeedLive = 0
-		entry.mu.Unlock()
-		app.broadcast(SSEEvent{Type: "entry_update", Payload: entry.snap()})
-
-		// Speed measurement with live updates
-		mbps, sErr := measureSpeed(tr, func(live float64) {
-			entry.mu.Lock()
-			entry.SpeedLive = live
-			entry.mu.Unlock()
-			app.broadcast(SSEEvent{Type: "entry_update", Payload: entry.snap()})
-		}, cancel)
-
-		if sErr != nil && errors.Is(sErr, errSpeedCancelled) {
-			// Cancelled mid-download — leave as-is, don't mark failed.
-			entry.mu.Lock()
-			entry.SpeedLive = 0
-			entry.mu.Unlock()
-			return nil
-		}
-
-		entry.mu.Lock()
-		defer entry.mu.Unlock()
-		entry.SpeedLive = 0
-		if code := testFileStatus(sErr); code != 0 {
-			// The configuration answered; the test file's server refused.
-			entry.SpeedStatus = SpeedSkipped
-			entry.SpeedMBps = 0
-			entry.SpeedErr = "test file: " + sErr.Error()
-		} else if sErr != nil {
-			entry.SpeedStatus = SpeedFailed
-			entry.SpeedMBps = 0
-			entry.SpeedErr = shortErr(sErr.Error())
-		} else {
-			entry.SpeedStatus = SpeedOK
-			entry.SpeedMBps = mbps
-			entry.SpeedErr = ""
-		}
+		entry.change(func(e *ConfigEntry) { e.SpeedStatus, e.SpeedMBps, e.SpeedLive, e.SpeedErr = SpeedOK, mbps, 0, "" })
 		return nil
 	})
-
-	if err != nil {
-		entry.mu.Lock()
-		if entry.SpeedStatus == SpeedReping || entry.SpeedStatus == SpeedTesting {
-			entry.SpeedStatus = SpeedFailed
-			entry.SpeedErr = shortErr(err.Error())
-			entry.SpeedLive = 0
-		}
-		entry.mu.Unlock()
+	var ping pingError
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
+		end(SpeedSkipped, "stopped")
+	case errors.As(err, &ping):
+		end(SpeedSkipped, "ping: "+testErrText(err))
+	case testFileStatus(err) != 0:
+		// The configuration answered; the test file's server refused.
+		end(SpeedSkipped, "test file: "+err.Error())
+	default:
+		end(SpeedFailed, shortErr(err.Error()))
 	}
 }
 
-func runSpeedAll() {
-	if !atomic.CompareAndSwapInt32(&app.speedRunning, 0, 1) {
-		return
+// runSpeedAll measures the configs that answered the last ping, the quickest
+// first.
+func runSpeedAll(ctx context.Context) {
+	all, _ := app.results()
+	type candidate struct {
+		e     *ConfigEntry
+		delay int64
 	}
-	defer atomic.StoreInt32(&app.speedRunning, 0)
-	atomic.StoreInt32(&app.speedStop, 0)
-	cancel := app.resetSpeedCancel()
-
-	// Take only PingOK configs from stage 1
-	app.mu.RLock()
-	var candidates []*ConfigEntry
-	for _, e := range app.entries {
-		snap := e.snap()
-		if snap.Status == PingOK {
-			candidates = append(candidates, e)
+	var picked []candidate
+	for _, e := range all {
+		if s := e.snap(); s.Status == PingOK {
+			picked = append(picked, candidate{e, s.Delay})
 		}
 	}
-	app.mu.RUnlock()
-
-	if len(candidates) == 0 {
-		app.broadcast(SSEEvent{Type: "speed_done", Payload: map[string]interface{}{
-			"total": 0, "ok": 0, "elapsed": 0,
-		}})
-		return
+	sort.SliceStable(picked, func(i, j int) bool { return picked[i].delay < picked[j].delay })
+	list := make([]*ConfigEntry, len(picked))
+	for i, c := range picked {
+		list[i] = c.e
+		c.e.change(func(e *ConfigEntry) {
+			e.SpeedStatus, e.SpeedDelay, e.SpeedMBps, e.SpeedLive, e.SpeedErr = SpeedPending, -1, 0, 0, ""
+		})
 	}
+	app.broadcast(SSEEvent{Type: "speed_start", Payload: map[string]interface{}{"total": len(list)}})
 
-	// Sort by ping (best first — optimistic)
-	sort.Slice(candidates, func(i, j int) bool {
-		return candidates[i].Delay < candidates[j].Delay
-	})
-
-	// Initialize SpeedStatus = pending for all candidates
-	for _, e := range candidates {
-		e.mu.Lock()
-		e.SpeedStatus = SpeedPending
-		e.SpeedDelay = -1
-		e.SpeedMBps = 0
-		e.SpeedLive = 0
-		e.SpeedErr = ""
-		e.mu.Unlock()
-		app.broadcast(SSEEvent{Type: "entry_update", Payload: e.snap()})
-	}
-
-	app.broadcast(SSEEvent{Type: "speed_start", Payload: map[string]interface{}{
-		"total": len(candidates),
-	}})
-
-	sem := make(chan struct{}, currentSpeedConcurrency())
-	var wg sync.WaitGroup
-	var done, ok int64
+	var done, ok atomic.Int64
 	start := time.Now()
-
-	for _, ent := range candidates {
-		// Check the stop flag before each new test
-		if atomic.LoadInt32(&app.speedStop) == 1 {
-			ent.mu.Lock()
-			ent.SpeedStatus = SpeedSkipped
-			ent.SpeedErr = "stopped"
-			ent.mu.Unlock()
-			app.broadcast(SSEEvent{Type: "entry_update", Payload: ent.snap()})
-			continue
+	counts := func() map[string]interface{} {
+		return map[string]interface{}{
+			"done": done.Load(), "total": len(list), "ok": ok.Load(),
+			"elapsed": time.Since(start).Milliseconds(),
 		}
-
-		wg.Add(1)
-		go func(e *ConfigEntry) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			// Re-check the stop flag after acquiring the semaphore
-			if atomic.LoadInt32(&app.speedStop) == 1 {
-				e.mu.Lock()
-				e.SpeedStatus = SpeedSkipped
-				e.SpeedErr = "stopped"
-				e.mu.Unlock()
-				app.broadcast(SSEEvent{Type: "entry_update", Payload: e.snap()})
-				atomic.AddInt64(&done, 1)
-				return
-			}
-
-			e.mu.Lock()
-			e.SpeedStatus = SpeedReping
-			e.mu.Unlock()
-			app.broadcast(SSEEvent{Type: "entry_update", Payload: e.snap()})
-
-			runSpeedForEntry(e, cancel)
-
-			n := atomic.AddInt64(&done, 1)
-			if e.SpeedStatus == SpeedOK {
-				atomic.AddInt64(&ok, 1)
-			}
-			app.broadcast(SSEEvent{Type: "entry_update", Payload: e.snap()})
-			app.broadcast(SSEEvent{Type: "speed_progress", Payload: map[string]interface{}{
-				"done":    n,
-				"total":   int64(len(candidates)),
-				"ok":      atomic.LoadInt64(&ok),
-				"elapsed": time.Since(start).Milliseconds(),
-			}})
-		}(ent)
 	}
-
-	wg.Wait()
-	app.broadcast(SSEEvent{Type: "speed_done", Payload: map[string]interface{}{
-		"total":   len(candidates),
-		"ok":      atomic.LoadInt64(&ok),
-		"elapsed": time.Since(start).Milliseconds(),
-	}})
+	forEach(ctx, list, currentSpeedConcurrency(), func(e *ConfigEntry) {
+		runSpeedForEntry(ctx, e)
+		if s := e.snap(); s.SpeedErr != "stopped" {
+			done.Add(1)
+			if s.SpeedStatus == SpeedOK {
+				ok.Add(1)
+			}
+		}
+		app.broadcast(SSEEvent{Type: "speed_progress", Payload: counts()})
+	})
+	for _, e := range list {
+		if e.snap().SpeedStatus == SpeedPending { // not begun
+			e.change(func(e *ConfigEntry) { e.SpeedStatus, e.SpeedErr = SpeedSkipped, "stopped" })
+		}
+	}
+	end := counts()
+	end["stopped"] = ctx.Err() != nil
+	app.broadcast(SSEEvent{Type: "speed_done", Payload: end})
 }

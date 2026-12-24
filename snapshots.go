@@ -87,22 +87,11 @@ func cloneEntries(src []*ConfigEntry) []*ConfigEntry {
 	return out
 }
 
-func cloneSources(src []*SourceEntry) []*SourceEntry {
-	out := make([]*SourceEntry, len(src))
-	for i, s := range src {
-		c := *s
-		out[i] = &c
-	}
-	return out
-}
-
 // saveSnapshot stores a copy of the current results, keeping only the last N,
 // and returns the new snapshot ID (0 when there are no entries to save).
 func saveSnapshot(label string) int {
-	app.mu.RLock()
-	ents := cloneEntries(app.entries)
-	srcs := cloneSources(app.sources)
-	app.mu.RUnlock()
+	ents, srcs := app.results()
+	ents = cloneEntries(ents)
 	if len(ents) == 0 {
 		return 0
 	}
@@ -139,7 +128,7 @@ func snapshotData(id int) ([]*ConfigEntry, []*SourceEntry, bool) {
 	defer snapMu.Unlock()
 	for i := range snapshots {
 		if snapshots[i].ID == id {
-			return cloneEntries(snapshots[i].entries), cloneSources(snapshots[i].sources), true
+			return cloneEntries(snapshots[i].entries), snapshots[i].sources, true
 		}
 	}
 	return nil, nil, false

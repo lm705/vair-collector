@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -80,29 +81,69 @@ func rememberPort(p int) {
 	appSettings.WebPort = p
 	settingsMu.Unlock()
 	if changed {
-		saveSettings()
+		keepSettings()
 	}
 }
 
-// listenPort opens the web UI's listener on every interface, as before.
+// webListener is the web UI's port on both loopback addresses: "localhost" is
+// ::1 to some programs and 127.0.0.1 to others.
+type webListener []net.Listener
+
+func (l webListener) Close() {
+	for _, one := range l {
+		one.Close()
+	}
+}
+
+// Serve answers on every address until one of them fails.
+func (l webListener) Serve(h http.Handler) error {
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	failed := make(chan error, len(l))
+	for _, one := range l {
+		go func() { failed <- srv.Serve(one) }()
+	}
+	return <-failed
+}
+
+// listenPort opens the web UI's port on this computer alone (guard.go says why).
 //
-// IPv4 is checked on its own first: on Windows a dual-stack listener binds
-// next to a program that holds the port on IPv4 only (seen with a vendor
-// service on 0.0.0.0:8080), and then "localhost" reaches the collector while
-// 127.0.0.1 reaches the other program. Such a port counts as busy.
-func listenPort(p int) (net.Listener, error) {
-	addr := fmt.Sprintf(":%d", p)
-	l4, err := net.Listen("tcp4", addr)
+// A port somebody answers on already is busy, even when it could be opened: a
+// listener on 127.0.0.1 can be put next to a program that has the port on every
+// address, and next to one that has it on the other family only, and then
+// "localhost" and 127.0.0.1 are two different programs.
+func listenPort(p int) (webListener, error) {
+	addrs := []string{fmt.Sprintf("127.0.0.1:%d", p), fmt.Sprintf("[::1]:%d", p)}
+	taken := make(chan bool, len(addrs))
+	for _, a := range addrs {
+		go func() {
+			c, err := net.DialTimeout("tcp", a, 300*time.Millisecond)
+			if err == nil {
+				c.Close()
+			}
+			taken <- err == nil
+		}()
+	}
+	busy := false
+	for range addrs {
+		busy = <-taken || busy
+	}
+	if busy {
+		return nil, errors.New("another program uses it")
+	}
+	l4, err := net.Listen("tcp4", addrs[0])
 	if err != nil {
 		return nil, err
 	}
-	l4.Close()
-	return net.Listen("tcp", addr)
+	l := webListener{l4}
+	if l6, err := net.Listen("tcp6", addrs[1]); err == nil { // no IPv6 here: IPv4 is enough
+		l = append(l, l6)
+	}
+	return l, nil
 }
 
 // listenFrom takes def or, when it is busy, the first free port of the 50
 // after it.
-func listenFrom(def int) (net.Listener, int, error) {
+func listenFrom(def int) (webListener, int, error) {
 	for p := def; p <= def+50 && p <= 65535; p++ {
 		if ln, err := listenPort(p); err == nil {
 			return ln, p, nil
@@ -120,7 +161,7 @@ func stdinIsConsole() bool {
 
 // openWebListener decides the port (flag, question or suggestion) and returns
 // the listener already bound to it, so nothing can take the port in between.
-func openWebListener(args []string) (net.Listener, int, error) {
+func openWebListener(args []string) (webListener, int, error) {
 	p, set, err := parsePortFlag(args)
 	if err != nil {
 		return nil, 0, err
@@ -157,7 +198,7 @@ func openWebListener(args []string) (net.Listener, int, error) {
 // askPort asks for the port until it gets one that can be listened on. An
 // empty answer, the end of input or no answer within timeout takes def — or,
 // when def is busy, the first free port after it.
-func askPort(in io.Reader, out io.Writer, def int, timeout time.Duration) (net.Listener, int, error) {
+func askPort(in io.Reader, out io.Writer, def int, timeout time.Duration) (webListener, int, error) {
 	// One reader for the whole conversation: a goroutine per question would
 	// leave the previous one competing for the next line.
 	lines := make(chan string)

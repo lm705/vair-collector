@@ -2,14 +2,12 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"fmt"
-	"io"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -72,38 +70,40 @@ func localSourcePath(s string) string {
 	return s
 }
 
-func fetchSource(srcURL string) (lines []string, isB64 bool, fetchErr string) {
+// maxSourceBytes is the largest source read: about half a million links.
+const maxSourceBytes = 128 << 20
+
+func fetchSource(ctx context.Context, srcURL string) (lines []string, isB64 bool, err error) {
 	// Local file source: read it fresh from disk each fetch, so "Apply & Reload"
 	// (or the next Auto Run) always reflects the current file contents.
+	var body []byte
 	if isLocalSource(srcURL) {
-		body, err := os.ReadFile(localSourcePath(srcURL))
-		if err != nil {
-			return nil, false, err.Error()
-		}
-		lines, isB64 = extractConfigLines(string(body), srcURL)
-		return
+		body, err = readLimited(localSourcePath(srcURL), maxSourceBytes)
+	} else {
+		body, err = download(ctx, srcURL)
 	}
-
-	client := &http.Client{Timeout: 20 * time.Second}
-	req, err := http.NewRequest(http.MethodGet, srcURL, nil)
 	if err != nil {
-		return nil, false, err.Error()
+		return nil, false, err
+	}
+	lines, isB64 = extractConfigLines(string(body), srcURL)
+	return lines, isB64, nil
+}
+
+func download(ctx context.Context, url string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
 	}
 	req.Header.Set("User-Agent", sourceFetchUserAgent)
-	resp, err := client.Do(req)
+	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
 	if err != nil {
-		return nil, false, err.Error()
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return nil, false, fmt.Sprintf("HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, false, err.Error()
-	}
-	lines, isB64 = extractConfigLines(string(body), srcURL)
-	return
+	return readAtMost(resp.Body, maxSourceBytes)
 }
 
 // extractConfigLines decodes a base64 subscription body if needed, then returns
@@ -111,7 +111,9 @@ func fetchSource(srcURL string) (lines []string, isB64 bool, fetchErr string) {
 // YAML "proxies:" list, no link on any line) is turned into links first; src
 // labels the console note about what it skipped.
 func extractConfigLines(raw, src string) (lines []string, isB64 bool) {
-	text := strings.TrimSpace(raw)
+	// A byte order mark in front (Notepad's files) is no space to TrimSpace: it
+	// hid the first link of a list, and the whole of a base64 one.
+	text := strings.TrimSpace(strings.TrimPrefix(raw, "\ufeff"))
 	decoded, wasB64 := tryBase64(text)
 	if wasB64 {
 		text = decoded
@@ -136,15 +138,11 @@ func extractConfigLines(raw, src string) (lines []string, isB64 bool) {
 	return
 }
 
-func fetchAll() {
-	if !atomic.CompareAndSwapInt32(&app.fetchRunning, 0, 1) {
-		return
-	}
-	defer atomic.StoreInt32(&app.fetchRunning, 0)
-
+// fetchAll replaces the list with what the sources have now.
+func fetchAll(ctx context.Context) {
 	// Refresh the CIDR whitelist before each collection cycle
 	if geo != nil {
-		geo.RefreshCIDRWhitelist()
+		geo.RefreshCIDRWhitelist(ctx)
 	}
 
 	// Sources marked Disabled are skipped — as if the line
@@ -156,7 +154,7 @@ func fetchAll() {
 		}
 	}
 
-	app.startedAt = time.Now()
+	start := time.Now()
 	app.broadcast(SSEEvent{Type: "fetch_start", Payload: len(srcDefs)})
 
 	srcEntries := make([]*SourceEntry, len(srcDefs))
@@ -168,20 +166,27 @@ func fetchAll() {
 			Repo:   repo,
 			File:   file,
 			Group:  def.Group,
-			Status: SrcPending,
+			Status: SrcFetching,
 		}
 	}
 	app.mu.Lock()
-	app.sources = srcEntries
+	app.sources = append([]*SourceEntry(nil), srcEntries...)
 	app.entries = nil
 	app.mu.Unlock()
 	app.broadcast(SSEEvent{Type: "sources_init", Payload: srcEntries})
+	// changed puts a new state of a source in the place of the old one.
+	changed := func(se SourceEntry) {
+		app.mu.Lock()
+		app.sources[se.Index] = &se
+		app.mu.Unlock()
+		app.broadcast(SSEEvent{Type: "source_update", Payload: se})
+	}
 
 	type fetchResult struct {
 		idx   int
 		lines []string
 		isB64 bool
-		err   string
+		err   error
 	}
 
 	sem := make(chan struct{}, fetchConcurrency)
@@ -189,15 +194,13 @@ func fetchAll() {
 	var wg sync.WaitGroup
 
 	for i, se := range srcEntries {
-		se.Status = SrcFetching
-		app.broadcast(SSEEvent{Type: "source_update", Payload: se})
 		wg.Add(1)
 		go func(idx int, entry *SourceEntry) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			lines, isB64, errStr := fetchSource(entry.URL)
-			resCh <- fetchResult{idx: idx, lines: lines, isB64: isB64, err: errStr}
+			lines, isB64, err := fetchSource(ctx, entry.URL)
+			resCh <- fetchResult{idx: idx, lines: lines, isB64: isB64, err: err}
 		}(i, se)
 	}
 	go func() { wg.Wait(); close(resCh) }()
@@ -216,11 +219,14 @@ func fetchAll() {
 	entryIdx := 0
 
 	for r := range resCh {
-		se := srcEntries[r.idx]
+		se := *srcEntries[r.idx]
 		se.IsB64 = r.isB64
-		if r.err != "" {
+		if r.err != nil {
 			se.Status = SrcFailed
-			se.ErrMsg = r.err
+			se.ErrMsg = r.err.Error()
+			if ctx.Err() != nil {
+				se.ErrMsg = "stopped"
+			}
 		} else if len(r.lines) == 0 {
 			se.Status = SrcEmpty
 		} else {
@@ -275,7 +281,7 @@ func fetchAll() {
 					ce.Network = node.Network
 					ce.Security = node.Security
 				} else {
-					ce.Name = truncate(raw, 40)
+					ce.Name = cut(raw, 40)
 					ce.Status = PingFailed
 					ce.PingErr = "parse error"
 				}
@@ -285,27 +291,16 @@ func fetchAll() {
 			}
 			se.Fetched = added
 		}
-		app.broadcast(SSEEvent{Type: "source_update", Payload: se})
+		changed(se)
 	}
 
 	app.mu.Lock()
 	app.entries = allEntries
 	app.mu.Unlock()
 
-	snaps := make([]ConfigEntry, len(allEntries))
-	for i, e := range allEntries {
-		snaps[i] = e.snap()
-	}
 	app.broadcast(SSEEvent{Type: "fetch_done", Payload: map[string]interface{}{
 		"total":   len(allEntries),
-		"entries": snaps,
-		"elapsed": time.Since(app.startedAt).Milliseconds(),
+		"entries": snaps(allEntries),
+		"elapsed": time.Since(start).Milliseconds(),
 	}})
-}
-
-func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n-1] + "…"
-	}
-	return s
 }

@@ -59,7 +59,7 @@ func TestListenPortIPv4Busy(t *testing.T) {
 		t.Fatalf("port %d held on IPv4 was taken", p)
 	}
 	ln, got, err := listenFrom(p)
-	if err != nil || got == p {
+	if err != nil || got == p || len(ln) == 0 {
 		t.Fatalf("listenFrom: %d %v", got, err)
 	}
 	ln.Close()
