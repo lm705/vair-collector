@@ -29,7 +29,7 @@ The Vair client then loads that published list.
 
 - **Protocols** — VLESS, VMess, Trojan, Shadowsocks (xray) and Hysteria2, Hysteria (v1), TUIC, AnyTLS, Shadowsocks over ShadowTLS (sing-box). A multi-select in Auto Run controls which ones are loaded and tested.
 - **Config Sources** — add / remove / disable URL **and local-file** sources right in the UI, organized into group tabs; each shows how many configs it contributed. Local files are re-read from disk on every run. Besides share-link lists (plain or base64), a source may be a **Clash / mihomo subscription** (a YAML `proxies:` list): each proxy becomes the share link for the same connection; types the collector doesn't test (wireguard, socks5, http, ssr, snell, …) are skipped and the console says how many.
-- **Engines** — pick the `xray` and `sing-box` binaries by their location on your computer (Auto Run → Engines); their versions are shown there. The probe configs are written for **Xray-core 26.11.9** and **sing-box 1.14.10**. Since xray 26 refuses some links still common in public lists — `allowInsecure`, VLESS / Trojan without TLS to a public address, the HTTP/2 and QUIC transports, old Shadowsocks ciphers — those are tested through sing-box; links that neither engine can run (e.g. VLESS over mKCP without TLS to a public address) are marked with the reason. Newer link parameters are supported: `pcs` / `vcn` (certificate pin), `ech`, `pqv`, VLESS `encryption`, xhttp `mode` / `extra`, gRPC `mode` / `authority`, `fm` (finalmask), mKCP `headerType` / `seed`, Hysteria2 port hopping (`mport`, `host:443,5000-6000`) and speeds.
+- **Engines** — pick the `xray` and `sing-box` binaries by their location on your computer (Auto Run → Engines); their versions are shown there. The probe configs are written for **Xray-core 26.12.22** and **sing-box 1.14.11**. Since xray 26 refuses some links still common in public lists — `allowInsecure`, VLESS / Trojan without TLS to a public address, the HTTP/2 and QUIC transports, old Shadowsocks ciphers — those are tested through sing-box; links that neither engine can run (e.g. VLESS over mKCP without TLS to a public address) are marked with the reason. Newer link parameters are supported: `pcs` / `vcn` (certificate pin), `ech`, `pqv`, VLESS `encryption`, xhttp `mode` / `extra`, gRPC `mode` / `authority`, `fm` (finalmask), mKCP `headerType` / `seed`, Hysteria2 port hopping (`mport`, `host:443,5000-6000`) and speeds.
 - **Publish anywhere, per protocol** — write to your GitHub `owner/repo` and/or local files, with a separate protocol subset per file (e.g. VLESS → `vless_alive.txt`, Trojan + SS → `trojan_ss.txt`) and its own subscription title.
 - **Auto Run** — scheduled Fetch → Ping → Speed cycles, with a sequential or parallel timer.
 - **Run History & snapshots** — every run is saved; **View** opens its full results (Stage 1 / Stage 2 / Rename) in a new read-only tab.
@@ -80,7 +80,11 @@ All settings are stored locally in:
 %LOCALAPPDATA%\vair-collector\vair-collector-settings.json
 ```
 
-The **📁 Open folder** button in the Auto Run tab reveals it. This file holds your GitHub token — it is never committed to git. Keep it private, and use **Export / Import** to move your setup between machines.
+The **📁 Open folder** button in the Auto Run tab reveals it. This file holds your GitHub token — it is never committed to git and never shown on the page. Use **Export / Import** to move your setup between machines: the exported file holds the token too, so keep it private. The import leaves the engine paths and the port as they are on this machine.
+
+The web interface answers only on the computer the collector runs on. To open it from another one, use an SSH tunnel: `ssh -L 8080:localhost:8080 user@server`, then `http://localhost:8080`.
+
+When Auto Run is stopped in the middle of a run, that run publishes and saves nothing: the previous lists stay.
 
 ### Config renaming (GeoIP)
 
