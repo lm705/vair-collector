@@ -31,7 +31,7 @@ Vair Collector 从公开来源收集免费的代理配置——**VLESS、VMess�
 
 - **协议** — VLESS、VMess、Trojan、Shadowsocks（xray）以及 Hysteria2、Hysteria（v1）、TUIC、AnyTLS、基于 ShadowTLS 的 Shadowsocks（sing-box）。Auto Run 中的多选控制加载和测试哪些协议。
 - **Config Sources** — 直接在界面中添加 / 删除 / 禁用 **URL 和本地文件**来源，并按分组标签整理；每一项在抓取后显示其贡献的配置数量。本地文件在每次运行时从磁盘重新读取。除分享链接列表（明文或 base64）外，来源也可以是 **Clash / mihomo 订阅**（带 `proxies:` 列表的 YAML）：每个代理会被转换为同一连接的分享链接；采集器不测试的类型（wireguard、socks5、http、ssr、snell 等）会被跳过，控制台会显示各跳过多少。
-- **引擎（Engines）** — 按 `xray` 和 `sing-box` 二进制文件在你电脑上的位置进行选择（Auto Run → Engines），并在此显示其版本。测试配置针对 **Xray-core 26.11.9** 和 **sing-box 1.14.10** 编写。xray 26 会拒绝一些在公开列表中仍很常见的链接——`allowInsecure`、指向公网地址且无 TLS 的 VLESS / Trojan、HTTP/2 与 QUIC 传输、旧的 Shadowsocks 加密方式——这些链接改由 sing-box 测试；两个引擎都无法运行的链接（例如指向公网地址、无 TLS 的 mKCP 上的 VLESS）会标注原因。支持新的链接参数：`pcs` / `vcn`（证书固定）、`ech`、`pqv`、VLESS `encryption`、xhttp `mode` / `extra`、gRPC `mode` / `authority`、`fm`（finalmask）、mKCP `headerType` / `seed`、Hysteria2 端口跳跃（`mport`、`host:443,5000-6000`）与速率。
+- **引擎（Engines）** — 按 `xray` 和 `sing-box` 二进制文件在你电脑上的位置进行选择（Auto Run → Engines），并在此显示其版本。测试配置针对 **Xray-core 26.12.22** 和 **sing-box 1.14.11** 编写。xray 26 会拒绝一些在公开列表中仍很常见的链接——`allowInsecure`、指向公网地址且无 TLS 的 VLESS / Trojan、HTTP/2 与 QUIC 传输、旧的 Shadowsocks 加密方式——这些链接改由 sing-box 测试；两个引擎都无法运行的链接（例如指向公网地址、无 TLS 的 mKCP 上的 VLESS）会标注原因。支持新的链接参数：`pcs` / `vcn`（证书固定）、`ech`、`pqv`、VLESS `encryption`、xhttp `mode` / `extra`、gRPC `mode` / `authority`、`fm`（finalmask）、mKCP `headerType` / `seed`、Hysteria2 端口跳跃（`mport`、`host:443,5000-6000`）与速率。
 - **按协议发布** — 写入你的 GitHub `owner/repo` 和/或本地文件，每个文件可有各自的协议子集（例如 VLESS → `vless_alive.txt`，Trojan + SS → `trojan_ss.txt`），并可有各自的订阅标题。
 - **Auto Run** — 定时执行 Fetch → Ping → Speed 循环，支持顺序或并行计时器。
 - **运行历史与快照** — 每次运行都会被保存；点击 **View** 可在新的只读标签页中打开其完整结果（Stage 1 / Stage 2 / Rename）。
@@ -82,7 +82,11 @@ go test ./...
 %LOCALAPPDATA%\vair-collector\vair-collector-settings.json
 ```
 
-Auto Run 标签页中的 **📁 Open folder** 按钮可打开该文件夹。该文件包含你的 GitHub 令牌——它永远不会被提交到 git。请妥善保管，并使用 **Export / Import** 在不同机器之间迁移你的配置。
+Auto Run 标签页中的 **📁 Open folder** 按钮可打开该文件夹。该文件包含你的 GitHub 令牌——它永远不会被提交到 git，也不会显示在页面上。使用 **Export / Import** 在不同机器之间迁移你的配置：导出的文件同样包含令牌，请妥善保管。导入时，引擎路径和端口保持本机的设置不变。
+
+Web 界面只在运行采集器的电脑上响应。要从另一台电脑打开，请使用 SSH 隧道：`ssh -L 8080:localhost:8080 user@server`，然后访问 `http://localhost:8080`。
+
+如果在运行过程中停止 Auto Run，本次运行不会发布或保存任何内容，之前的列表保持不变。
 
 ### 配置重命名（GeoIP）
 
